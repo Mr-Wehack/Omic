@@ -28,6 +28,22 @@ local function get_pin_key(id_or_key, pin_idx)
 	return tostring(id_or_key) .. ":" .. tostring(pin_idx)
 end
 
+-- Нормализация хеша типа детали в строковый тип для решателя MNA
+local function resolve_solver_type(comp_hash)
+	if comp_hash == hash("resistor") then
+		return "resistor"
+	elseif comp_hash == hash("direct_voltage_source")
+	or comp_hash == hash("voltage_source")
+	or comp_hash == hash("battery") then
+		return "voltage_source"
+	elseif comp_hash == hash("direct_current_source")
+	or comp_hash == hash("current_source")
+	or comp_hash == hash("dc_source") then
+		return "current_source"
+	end
+	return "resistor"
+end
+
 -- Метатаблица для автоматического перевода userdata хешей в строковые ключи
 local key_norm_mt = {
 	__index = function(t, k)
@@ -284,24 +300,38 @@ function M.recalculate_circuit()
 	-- Подсчитываем общее число известных деталей и собираем подключенные с двух сторон детали
 	local total_registered = 0
 	local connected_components = {}
+	local has_shorted_voltage_source = false
+
 	for comp_key, comp_data in pairs(M.components) do
 		total_registered = total_registered + 1
 		local r1 = pin_to_raw_node[get_pin_key(comp_key, 1)]
 		local r2 = pin_to_raw_node[get_pin_key(comp_key, 2)]
+		local solver_type = resolve_solver_type(comp_data.comp_type)
+
+		-- Проверка на прямое короткое замыкание источника напряжения (оба пина в одном узле)
+		if r1 and r2 and r1 == r2 and solver_type == "voltage_source" then
+			has_shorted_voltage_source = true
+		end
 
 		-- Деталь должна быть подключена обоими концами к разным узлам
 		if r1 and r2 and r1 ~= r2 then
-			local is_resistor = (comp_data.comp_type == hash("resistor"))
 			table.insert(connected_components, {
 				key = comp_key,
 				raw_id = comp_data.raw_id,
 				comp_type = comp_data.comp_type,
-				type = is_resistor and "resistor" or "current_source",
+				type = solver_type,
 				raw_n1 = r1,
 				raw_n2 = r2,
 				value = comp_data.value
 			})
 		end
+	end
+
+	if has_shorted_voltage_source then
+		print("==========================================")
+		print("[Omic Ошибка] Короткое замыкание: выводы источника напряжения соединены напрямую!")
+		print("==========================================")
+		return
 	end
 
 	-- Отсекаем висячие ветви, через которые не может течь замкнутый ток
@@ -345,17 +375,25 @@ function M.recalculate_circuit()
 		total_registered, #M.connections, #active_raw_nodes_list, #valid_components))
 
 	if #valid_components == 0 or #active_raw_nodes_list < 2 then
-		print("[Omic Расчет] Контур еще не замкнут. Соедините оба контакта источника и резистора в кольцо.")
+		print("[Omic Расчет] Контур еще не замкнут. Соедините оба контакта источника и нагрузки в кольцо.")
 		print("==========================================")
 		return
 	end
 
-	-- Выбираем базовый узел Земля (потенциал 0 Вольт) на первом контакте источника тока
+	-- Выбираем базовый узел Земля (потенциал 0 В): приоритетно минус источника напряжения, затем тока
 	local ground_raw_node = nil
 	for _, comp in ipairs(valid_components) do
-		if comp.type == "current_source" then
+		if comp.type == "voltage_source" then
 			ground_raw_node = comp.raw_n1
 			break
+		end
+	end
+	if not ground_raw_node then
+		for _, comp in ipairs(valid_components) do
+			if comp.type == "current_source" then
+				ground_raw_node = comp.raw_n1
+				break
+			end
 		end
 	end
 	if not ground_raw_node then
@@ -396,6 +434,15 @@ function M.recalculate_circuit()
 				n2 = n2,
 				r = comp.value
 			})
+		elseif comp.type == "voltage_source" then
+			table.insert(solver_components, {
+				key = comp.key,
+				raw_id = comp.raw_id,
+				type = "voltage_source",
+				n1 = n1,
+				n2 = n2,
+				v = comp.value
+			})
 		else
 			table.insert(solver_components, {
 				key = comp.key,
@@ -408,10 +455,10 @@ function M.recalculate_circuit()
 		end
 	end
 
-	-- Вызов математического решателя узловых потенциалов
-	local potentials = solver.solve_circuit(solver_nodes_count, solver_components)
+	-- Вызов математического решателя MNA
+	local potentials, vs_currents = solver.solve_circuit(solver_nodes_count, solver_components)
 	if not potentials then
-		print("[Omic Ошибка] Схема не содержит резисторов или матрица проводимостей вырождена.")
+		print("[Omic Ошибка] Матрица схемы вырождена: возможно КЗ источников напряжения, конфликт ЭДС или нет пути для тока.")
 		print("==========================================")
 		return
 	end
@@ -427,17 +474,24 @@ function M.recalculate_circuit()
 
 	-- Расчет и вывод физических величин для каждой радиодетали
 	for _, comp in ipairs(solver_components) do
-		local u, i = solver.get_branch_values(comp, potentials)
+		local u, i, signed_i = solver.get_branch_values(comp, potentials, vs_currents)
 		local power = u * i
 		rawset(M.circuit_results.branches, comp.key, {
 			voltage = u,
 			current = i,
+			signed_current = signed_i,
 			power = power,
 			n1 = comp.n1,
 			n2 = comp.n2
 		})
 
-		local type_label = (comp.type == "resistor") and "Резистор" or "Источник тока"
+		local type_label = "Резистор"
+		if comp.type == "voltage_source" then
+			type_label = "Источник напряжения"
+		elseif comp.type == "current_source" then
+			type_label = "Источник тока"
+		end
+
 		print(string.format("  [%s %s] Узлы (%d -> %d) | U = %.3f В | I = %.3f А | P = %.3f Вт",
 			type_label, comp.key, comp.n1, comp.n2, u, i, power))
 	end

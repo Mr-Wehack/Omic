@@ -2,6 +2,7 @@ name: "main"
 scale_along_z: 0
 embedded_instances {
   id: "board"
+  children: "direct_current_source"
   children: "direct_voltage_source"
   children: "resistor"
   children: "resistor1"
@@ -311,12 +312,12 @@ embedded_instances {
   "  component: \"/src/component.script\"\n"
   "  properties {\n"
   "    id: \"comp_type\"\n"
-  "    value: \"direct_current_source\"\n"
+  "    value: \"direct_voltage_source\"\n"
   "    type: PROPERTY_TYPE_HASH\n"
   "  }\n"
   "  properties {\n"
   "    id: \"value\"\n"
-  "    value: \"100.0\"\n"
+  "    value: \"10.0\"\n"
   "    type: PROPERTY_TYPE_NUMBER\n"
   "  }\n"
   "}\n"
@@ -333,7 +334,40 @@ embedded_instances {
   "}\n"
   ""
   position {
-    x: 581.0
-    y: 353.0
+    x: 830.0
+    y: 105.0
+  }
+}
+embedded_instances {
+  id: "direct_current_source"
+  data: "components {\n"
+  "  id: \"direct_current_source\"\n"
+  "  component: \"/src/component.script\"\n"
+  "  properties {\n"
+  "    id: \"comp_type\"\n"
+  "    value: \"direct_current_source\"\n"
+  "    type: PROPERTY_TYPE_HASH\n"
+  "  }\n"
+  "  properties {\n"
+  "    id: \"value\"\n"
+  "    value: \"2.0\"\n"
+  "    type: PROPERTY_TYPE_NUMBER\n"
+  "  }\n"
+  "}\n"
+  "embedded_components {\n"
+  "  id: \"sprite\"\n"
+  "  type: \"sprite\"\n"
+  "  data: \"default_animation: \\\"direct_current_source_real_dark\\\"\\n"
+  "material: \\\"/builtins/materials/sprite.material\\\"\\n"
+  "textures {\\n"
+  "  sampler: \\\"texture_sampler\\\"\\n"
+  "  texture: \\\"/assets/components.atlas\\\"\\n"
+  "}\\n"
+  "\"\n"
+  "}\n"
+  ""
+  position {
+    x: 635.0
+    y: 305.0
   }
 }

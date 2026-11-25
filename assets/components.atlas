@@ -65,4 +65,36 @@ animations {
   playback: PLAYBACK_NONE
   fps: 0
 }
+animations {
+  id: "direct_voltage_source_real_dark"
+  images {
+    image: "/assets/direct_voltage_source/gost_dark.png"
+  }
+  playback: PLAYBACK_NONE
+  fps: 0
+}
+animations {
+  id: "direct_voltage_source_real_light"
+  images {
+    image: "/assets/direct_voltage_source/real_light.png"
+  }
+  playback: PLAYBACK_NONE
+  fps: 0
+}
+animations {
+  id: "direct_voltage_source_gost_dark"
+  images {
+    image: "/assets/direct_voltage_source/gost_dark.png"
+  }
+  playback: PLAYBACK_NONE
+  fps: 0
+}
+animations {
+  id: "direct_voltage_source_gost_light"
+  images {
+    image: "/assets/direct_voltage_source/gost_light.png"
+  }
+  playback: PLAYBACK_NONE
+  fps: 0
+}
 margin: 1

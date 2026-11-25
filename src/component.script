@@ -5,12 +5,26 @@ local color_code = require("src.color_code")
 local wire = require("src.wire")
 
 -- Свойства компонента в редакторе Defold
-go.property("comp_type", hash("resistor")) -- Тип детали: резистор или источник тока
-go.property("value", 20.0)                 -- Номинал: Омы для резистора, Амперы для источника тока
+go.property("comp_type", hash("resistor")) -- Тип: resistor, direct_voltage_source, direct_current_source
+go.property("value", 20.0)                 -- Номинал: Омы (резистор), Вольты (ЭДС), Амперы (источник тока)
 go.property("rotation_step", 15)           -- Шаг поворота колесиком мыши в градусах
 go.property("scale", 1.0)                  -- Собственный масштаб детали
 
 local BASE_PIN_RADIUS = 25.0
+
+-- Определение строкового префикса типа детали для анимаций и отладки
+local function get_type_key(comp_type)
+	if comp_type == hash("direct_voltage_source")
+	or comp_type == hash("voltage_source")
+	or comp_type == hash("battery") then
+		return "direct_voltage_source"
+	elseif comp_type == hash("direct_current_source")
+	or comp_type == hash("current_source")
+	or comp_type == hash("dc_source") then
+		return "direct_current_source"
+	end
+	return "resistor"
+end
 
 -- Проверка наличия дочерних спрайтов цветовых полосок
 local function has_band_components()
@@ -29,7 +43,7 @@ local function get_pin_positions(self)
 	local cos_a = math.cos(rad)
 	local sin_a = math.sin(rad)
 
-	-- Направления наружу от торцов детали
+	-- Направления наружу от торцов детали (пин 1 — левый / минус, пин 2 — правый / плюс)
 	local dir1 = vmath.vector3(-cos_a, -sin_a, 0)
 	local dir2 = vmath.vector3(cos_a, sin_a, 0)
 
@@ -86,11 +100,7 @@ end
 
 -- Переключение анимации спрайта в зависимости от типа детали, вида и темы
 local function update_visual(self)
-	local type_str = "resistor"
-	if self.comp_type == hash("direct_current_source") or self.comp_type == hash("battery") or self.comp_type == hash("dc_source") or self.comp_type == hash("current_source") then
-		type_str = "direct_current_source"
-	end
-
+	local type_str = get_type_key(self.comp_type)
 	sprite.play_flipbook("#sprite", hash(string.format("%s_%s_%s", type_str, self.view_mode, self.theme_mode)))
 
 	if self.has_bands then
@@ -104,14 +114,16 @@ end
 -- Отрисовка первичной отладочной информации на корпусе детали и над ее пинами
 local function draw_component_debug_info(self, my_id, p1, p2)
 	local pos = go.get_world_position()
-	local is_res = (self.comp_type == hash("resistor"))
+	local type_str = get_type_key(self.comp_type)
 
 	-- Первая строка: тип детали и ее номинал
 	local header_str
-	if is_res then
+	if type_str == "resistor" then
 		header_str = string.format("RES [R=%.1f Ohm]", self.value)
+	elseif type_str == "direct_voltage_source" then
+		header_str = string.format("VDC [E=%.1f V]", self.value)
 	else
-		header_str = string.format("SRC [I=%.1f A]", self.value)
+		header_str = string.format("IDC [I=%.1f A]", self.value)
 	end
 
 	-- Вторая строка: рассчитанные напряжение, ток и мощность из решателя
@@ -132,19 +144,23 @@ local function draw_component_debug_info(self, my_id, p1, p2)
 		position = wire.world_to_screen(pos.x - 75, pos.y + 36)
 	})
 
-	-- Подписи узлов прямо возле первого и второго пина детали
+	-- Подписи узлов и полярности (для источников) прямо возле пинов
 	local n1 = wire.get_pin_node(my_id, 1)
 	local n2 = wire.get_pin_node(my_id, 2)
-	local p1_label = n1 ~= nil and string.format("P1:N%d", n1) or "P1:-"
-	local p2_label = n2 ~= nil and string.format("P2:N%d", n2) or "P2:-"
+	local is_source = (type_str ~= "resistor")
+	local p1_prefix = is_source and "P1(-)" or "P1"
+	local p2_prefix = is_source and "P2(+)" or "P2"
+
+	local p1_label = n1 ~= nil and string.format("%s:N%d", p1_prefix, n1) or (p1_prefix .. ":-")
+	local p2_label = n2 ~= nil and string.format("%s:N%d", p2_prefix, n2) or (p2_prefix .. ":-")
 
 	msg.post("@render:", "draw_text", {
 		text = p1_label,
-		position = wire.world_to_screen(p1.x - 18, p1.y + 22)
+		position = wire.world_to_screen(p1.x - 22, p1.y + 22)
 	})
 	msg.post("@render:", "draw_text", {
 		text = p2_label,
-		position = wire.world_to_screen(p2.x - 18, p2.y + 22)
+		position = wire.world_to_screen(p2.x - 22, p2.y + 22)
 	})
 end
 
