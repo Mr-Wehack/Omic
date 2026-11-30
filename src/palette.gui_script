@@ -1,0 +1,338 @@
+-- src/palette.gui_script
+-- Плавающая панель компонентов: перетаскивание по всему окну (включая полный экран),
+-- привязка к краям, фиксация, сворачивание, масштабирование и вытягивание деталей на стол.
+
+local wire = require("src.wire")
+
+local BASE_WIDTH = 210.0
+local HEADER_HEIGHT = 34.0
+local BODY_HEIGHT = 276.0
+local FULL_HEIGHT = HEADER_HEIGHT + BODY_HEIGHT
+local MIN_SCALE = 0.65
+local MAX_SCALE = 1.50
+local EDGE_MARGIN = 16.0
+
+local COLOR_BTN_NORMAL = vmath.vector4(0.22, 0.27, 0.35, 1.0)
+local COLOR_BTN_ACTIVE = vmath.vector4(0.25, 0.65, 0.95, 1.0)
+local COLOR_HANDLE_NORMAL = vmath.vector4(0.25, 0.65, 0.95, 0.75)
+local COLOR_HANDLE_LOCKED = vmath.vector4(0.35, 0.38, 0.44, 0.45)
+
+-- Кэшированные векторы для минимизации сборки мусора
+local temp_pos = vmath.vector3(0, 0, 0)
+local temp_scale = vmath.vector3(1, 1, 1)
+
+-- Ограничение значения в заданном диапазоне
+local function clamp(val, min_v, max_v)
+	if val < min_v then return min_v end
+	if val > max_v then return max_v end
+	return val
+end
+
+-- Метрики преобразования ADJUST_MODE_FIT между виртуальными координатами GUI и реальным окном
+local function get_fit_metrics()
+	local proj_w = sys.get_config_int("display.width", 960)
+	local proj_h = sys.get_config_int("display.height", 640)
+	local win_w, win_h = window.get_size()
+	local fit_scale = math.min(win_w / proj_w, win_h / proj_h)
+	local offset_x = (win_w - proj_w * fit_scale) * 0.5
+	local offset_y = (win_h - proj_h * fit_scale) * 0.5
+	return proj_w, proj_h, win_w, win_h, fit_scale, offset_x, offset_y
+end
+
+-- Перевод координат ввода (action.x/y) в пространство узлов GUI (ADJUST_MODE_FIT)
+local function action_to_gui_fit(action_x, action_y)
+	local proj_w, proj_h, win_w, win_h, fit_scale, offset_x, offset_y = get_fit_metrics()
+	local screen_x = ((action_x or 0) / proj_w) * win_w
+	local screen_y = ((action_y or 0) / proj_h) * win_h
+	return (screen_x - offset_x) / fit_scale, (screen_y - offset_y) / fit_scale
+end
+
+-- Вычисление реальных видимых границ окна в пространстве GUI (включая поля на полном экране)
+local function get_visible_gui_bounds()
+	local _, _, win_w, win_h, fit_scale, offset_x, offset_y = get_fit_metrics()
+	local min_x = -offset_x / fit_scale
+	local max_x = (win_w - offset_x) / fit_scale
+	local min_y = -offset_y / fit_scale
+	local max_y = (win_h - offset_y) / fit_scale
+	return min_x, max_x, min_y, max_y
+end
+
+-- Ограничение позиции панели в пределах всего видимого окна
+local function clamp_panel_position(self, x, y)
+	local vis_min_x, vis_max_x, vis_min_y, vis_max_y = get_visible_gui_bounds()
+	local panel_w = BASE_WIDTH * self.panel_scale
+	local min_x = vis_min_x
+	local max_x = math.max(vis_min_x, vis_max_x - panel_w)
+	local min_y = vis_min_y + HEADER_HEIGHT * self.panel_scale
+	local max_y = vis_max_y
+
+	return clamp(x, min_x, max_x), clamp(y, min_y, max_y)
+end
+
+-- Синхронизация экранных границ панели с wire.lua, чтобы отладочный текст не рисовался поверх UI
+local function sync_ui_bounds(self)
+	local _, _, _, _, fit_scale, offset_x, offset_y = get_fit_metrics()
+	local root_pos = gui.get_position(self.panel_root)
+	local vis_h = self.is_collapsed and HEADER_HEIGHT or FULL_HEIGHT
+
+	local sx1 = offset_x + root_pos.x * fit_scale
+	local sy2 = offset_y + root_pos.y * fit_scale
+	local sx2 = sx1 + (BASE_WIDTH * self.panel_scale) * fit_scale
+	local sy1 = sy2 - (vis_h * self.panel_scale) * fit_scale
+
+	wire.set_ui_bounds(sx1, sy1, sx2, sy2)
+end
+
+-- Обновление внешнего вида кнопок состояния (фиксация, сворачивание, сторона)
+local function update_controls_visual(self)
+	gui.set_color(self.btn_pin, self.is_pinned and COLOR_BTN_ACTIVE or COLOR_BTN_NORMAL)
+	gui.set_color(self.resize_handle, self.is_pinned and COLOR_HANDLE_LOCKED or COLOR_HANDLE_NORMAL)
+	gui.set_text(self.btn_collapse_text, self.is_collapsed and "+" or "-")
+	gui.set_enabled(self.body_bg, not self.is_collapsed)
+
+	local vis_min_x, vis_max_x = get_visible_gui_bounds()
+	local pos = gui.get_position(self.panel_root)
+	local center_x = pos.x + (BASE_WIDTH * self.panel_scale) * 0.5
+	local is_on_left = (center_x <= (vis_min_x + vis_max_x) * 0.5)
+	gui.set_text(self.btn_side_text, is_on_left and ">" or "<")
+
+	sync_ui_bounds(self)
+end
+
+-- Проверка, находится ли курсор над видимой частью панели (pick_node принимает сырые action.x/y)
+local function is_over_panel(self, action_x, action_y)
+	if gui.pick_node(self.header_bg, action_x, action_y) then
+		return true
+	end
+	if not self.is_collapsed and gui.pick_node(self.body_bg, action_x, action_y) then
+		return true
+	end
+	return false
+end
+
+function init(self)
+	msg.post(".", "acquire_input_focus")
+
+	self.panel_root = gui.get_node("panel_root")
+	self.header_bg = gui.get_node("header_bg")
+	self.body_bg = gui.get_node("body_bg")
+	self.btn_side = gui.get_node("btn_side")
+	self.btn_side_text = gui.get_node("btn_side_text")
+	self.btn_pin = gui.get_node("btn_pin")
+	self.btn_collapse = gui.get_node("btn_collapse")
+	self.btn_collapse_text = gui.get_node("btn_collapse_text")
+	self.resize_handle = gui.get_node("resize_handle")
+	self.drag_ghost = gui.get_node("drag_ghost")
+
+	-- Список карточек компонентов для вытягивания на стол
+	self.items = {
+		{
+			node = gui.get_node("item_resistor"),
+			comp_type = hash("resistor"),
+			anim = hash("resistor_real_dark")
+		},
+		{
+			node = gui.get_node("item_voltage"),
+			comp_type = hash("direct_voltage_source"),
+			anim = hash("direct_voltage_source_real_dark")
+		},
+		{
+			node = gui.get_node("item_current"),
+			comp_type = hash("direct_current_source"),
+			anim = hash("direct_current_source_real_dark")
+		}
+	}
+
+	self.panel_scale = 1.0
+	self.is_pinned = false
+	self.is_collapsed = false
+
+	self.is_dragging_panel = false
+	self.drag_offset_x = 0.0
+	self.drag_offset_y = 0.0
+
+	self.is_resizing = false
+	self.spawning_item = nil
+
+	gui.set_enabled(self.drag_ghost, false)
+	update_controls_visual(self)
+end
+
+function update(self, dt)
+	-- Держим экранные границы панели актуальными даже при изменении размера окна
+	sync_ui_bounds(self)
+end
+
+function on_message(self, message_id, message, sender)
+	-- После создания новой детали возвращаем GUI на вершину стека ввода,
+	-- чтобы клики по панели всегда перехватывались раньше деталей на столе
+	if message_id == hash("refresh_input_focus") then
+		msg.post(".", "release_input_focus")
+		msg.post(".", "acquire_input_focus")
+	end
+end
+
+function on_input(self, action_id, action)
+	local raw_x = action.x or 0
+	local raw_y = action.y or 0
+	local gui_x, gui_y = action_to_gui_fit(raw_x, raw_y)
+
+	-- 1. Активное перетаскивание новой детали из панели на стол
+	if self.spawning_item then
+		temp_pos.x = gui_x
+		temp_pos.y = gui_y
+		temp_pos.z = 0
+		gui.set_position(self.drag_ghost, temp_pos)
+
+		if action_id == hash("click") and action.released then
+			-- Спавним деталь, только если отпустили курсор за пределами панели
+			if not is_over_panel(self, raw_x, raw_y) then
+				msg.post("/board", "spawn_component", {
+					comp_type = self.spawning_item.comp_type,
+					screen_x = raw_x,
+					screen_y = raw_y
+				})
+			end
+			self.spawning_item = nil
+			gui.set_enabled(self.drag_ghost, false)
+		elseif action_id == hash("right_click") and action.pressed then
+			-- Правый клик отменяет вытягивание детали
+			self.spawning_item = nil
+			gui.set_enabled(self.drag_ghost, false)
+		end
+		return true
+	end
+
+	-- 2. Активное перетаскивание самой панели за шапку
+	if self.is_dragging_panel then
+		if action_id == hash("click") and action.released then
+			self.is_dragging_panel = false
+			update_controls_visual(self)
+		else
+			local nx, ny = clamp_panel_position(self, gui_x + self.drag_offset_x, gui_y + self.drag_offset_y)
+			temp_pos.x = nx
+			temp_pos.y = ny
+			temp_pos.z = 0
+			gui.set_position(self.panel_root, temp_pos)
+			sync_ui_bounds(self)
+		end
+		return true
+	end
+
+	-- 3. Активное масштабирование панели за нижний правый уголок
+	if self.is_resizing then
+		if action_id == hash("click") and action.released then
+			self.is_resizing = false
+			update_controls_visual(self)
+		else
+			local root_pos = gui.get_position(self.panel_root)
+			local sx = (gui_x - root_pos.x) / BASE_WIDTH
+			local sy = (root_pos.y - gui_y) / FULL_HEIGHT
+			local new_scale = clamp(math.max(sx, sy), MIN_SCALE, MAX_SCALE)
+
+			self.panel_scale = new_scale
+			temp_scale.x = new_scale
+			temp_scale.y = new_scale
+			temp_scale.z = 1.0
+			gui.set_scale(self.panel_root, temp_scale)
+
+			local nx, ny = clamp_panel_position(self, root_pos.x, root_pos.y)
+			temp_pos.x = nx
+			temp_pos.y = ny
+			temp_pos.z = 0
+			gui.set_position(self.panel_root, temp_pos)
+			sync_ui_bounds(self)
+		end
+		return true
+	end
+
+	-- Проверяем, находится ли курсор над панелью
+	local over = is_over_panel(self, raw_x, raw_y)
+	if not over then
+		return false
+	end
+
+	-- Обработка нажатия ЛКМ по элементам панели
+	if action_id == hash("click") and action.pressed then
+		-- Кнопка сворачивания/разворачивания
+		if gui.pick_node(self.btn_collapse, raw_x, raw_y) then
+			self.is_collapsed = not self.is_collapsed
+			update_controls_visual(self)
+			return true
+		end
+
+		-- Кнопка фиксации панели
+		if gui.pick_node(self.btn_pin, raw_x, raw_y) then
+			self.is_pinned = not self.is_pinned
+			update_controls_visual(self)
+			return true
+		end
+
+		-- Кнопка переброски панели на противоположную сторону реального окна
+		if gui.pick_node(self.btn_side, raw_x, raw_y) then
+			if not self.is_pinned then
+				local vis_min_x, vis_max_x = get_visible_gui_bounds()
+				local root_pos = gui.get_position(self.panel_root)
+				local panel_w = BASE_WIDTH * self.panel_scale
+				local is_on_left = (root_pos.x + panel_w * 0.5 <= (vis_min_x + vis_max_x) * 0.5)
+				local target_x = is_on_left and (vis_max_x - panel_w - EDGE_MARGIN) or (vis_min_x + EDGE_MARGIN)
+				local nx, ny = clamp_panel_position(self, target_x, root_pos.y)
+				temp_pos.x = nx
+				temp_pos.y = ny
+				temp_pos.z = 0
+				gui.set_position(self.panel_root, temp_pos)
+				update_controls_visual(self)
+			end
+			return true
+		end
+
+		-- Перетаскивание панели за свободную часть шапки
+		if gui.pick_node(self.header_bg, raw_x, raw_y) then
+			if not self.is_pinned then
+				local root_pos = gui.get_position(self.panel_root)
+				self.is_dragging_panel = true
+				self.drag_offset_x = root_pos.x - gui_x
+				self.drag_offset_y = root_pos.y - gui_y
+			end
+			return true
+		end
+
+		-- Масштабирование за правый нижний уголок
+		if not self.is_collapsed and gui.pick_node(self.resize_handle, raw_x, raw_y) then
+			if not self.is_pinned then
+				self.is_resizing = true
+			end
+			return true
+		end
+
+		-- Начало вытягивания новой детали из карточки
+		if not self.is_collapsed then
+			for i = 1, #self.items do
+				local item = self.items[i]
+				if gui.pick_node(item.node, raw_x, raw_y) then
+					self.spawning_item = item
+					gui.play_flipbook(self.drag_ghost, item.anim)
+					temp_pos.x = gui_x
+					temp_pos.y = gui_y
+					temp_pos.z = 0
+					gui.set_position(self.drag_ghost, temp_pos)
+					gui.set_enabled(self.drag_ghost, true)
+					return true
+				end
+			end
+		end
+
+		return true
+	end
+
+	-- Блокируем клики и прокрутку колесом сквозь панель на стол и детали позади нее
+	if action_id == hash("click")
+	or action_id == hash("right_click")
+	or action_id == hash("mouse_middle")
+	or action_id == hash("wheel_up")
+	or action_id == hash("wheel_down") then
+		return true
+	end
+
+	return false
+end

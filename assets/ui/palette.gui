@@ -1,0 +1,395 @@
+script: "/src/palette.gui_script"
+fonts {
+  name: "default"
+  font: "/builtins/fonts/default.font"
+}
+textures {
+  name: "components"
+  texture: "/assets/components.atlas"
+}
+nodes {
+  position {
+    x: 16.0
+    y: 624.0
+  }
+  size {
+    x: 210.0
+    y: 310.0
+  }
+  type: TYPE_BOX
+  id: "panel_root"
+  pivot: PIVOT_NW
+  alpha: 0.0
+}
+nodes {
+  size {
+    x: 210.0
+    y: 34.0
+  }
+  color {
+    x: 0.13
+    y: 0.16
+    z: 0.21
+  }
+  type: TYPE_BOX
+  id: "header_bg"
+  pivot: PIVOT_NW
+  parent: "panel_root"
+  alpha: 0.96
+}
+nodes {
+  position {
+    x: 10.0
+    y: -17.0
+  }
+  size {
+    x: 100.0
+    y: 24.0
+  }
+  color {
+    x: 0.92
+    y: 0.95
+    z: 1.0
+  }
+  type: TYPE_TEXT
+  text: "OMIC"
+  font: "default"
+  id: "header_title"
+  pivot: PIVOT_W
+  parent: "header_bg"
+  inherit_alpha: true
+}
+nodes {
+  position {
+    x: 122.0
+    y: -5.0
+  }
+  size {
+    x: 24.0
+    y: 24.0
+  }
+  color {
+    x: 0.22
+    y: 0.27
+    z: 0.35
+  }
+  type: TYPE_BOX
+  id: "btn_side"
+  pivot: PIVOT_NW
+  parent: "header_bg"
+  inherit_alpha: true
+}
+nodes {
+  position {
+    x: 12.0
+    y: -12.0
+  }
+  size {
+    x: 24.0
+    y: 24.0
+  }
+  type: TYPE_TEXT
+  text: ">"
+  font: "default"
+  id: "btn_side_text"
+  parent: "btn_side"
+  inherit_alpha: true
+}
+nodes {
+  position {
+    x: 150.0
+    y: -5.0
+  }
+  size {
+    x: 24.0
+    y: 24.0
+  }
+  color {
+    x: 0.22
+    y: 0.27
+    z: 0.35
+  }
+  type: TYPE_BOX
+  id: "btn_pin"
+  pivot: PIVOT_NW
+  parent: "header_bg"
+  inherit_alpha: true
+}
+nodes {
+  position {
+    x: 12.0
+    y: -12.0
+  }
+  size {
+    x: 24.0
+    y: 24.0
+  }
+  type: TYPE_TEXT
+  text: "P"
+  font: "default"
+  id: "btn_pin_text"
+  parent: "btn_pin"
+  inherit_alpha: true
+}
+nodes {
+  position {
+    x: 178.0
+    y: -5.0
+  }
+  size {
+    x: 24.0
+    y: 24.0
+  }
+  color {
+    x: 0.22
+    y: 0.27
+    z: 0.35
+  }
+  type: TYPE_BOX
+  id: "btn_collapse"
+  pivot: PIVOT_NW
+  parent: "header_bg"
+  inherit_alpha: true
+}
+nodes {
+  position {
+    x: 12.0
+    y: -12.0
+  }
+  size {
+    x: 24.0
+    y: 24.0
+  }
+  type: TYPE_TEXT
+  text: "-"
+  font: "default"
+  id: "btn_collapse_text"
+  parent: "btn_collapse"
+  inherit_alpha: true
+}
+nodes {
+  position {
+    y: -34.0
+  }
+  size {
+    x: 210.0
+    y: 276.0
+  }
+  color {
+    x: 0.09
+    y: 0.11
+    z: 0.15
+  }
+  type: TYPE_BOX
+  id: "body_bg"
+  pivot: PIVOT_NW
+  parent: "panel_root"
+  alpha: 0.92
+}
+nodes {
+  position {
+    x: 10.0
+    y: -12.0
+  }
+  size {
+    x: 190.0
+    y: 74.0
+  }
+  color {
+    x: 0.16
+    y: 0.20
+    z: 0.27
+  }
+  type: TYPE_BOX
+  id: "item_resistor"
+  pivot: PIVOT_NW
+  parent: "body_bg"
+  inherit_alpha: true
+}
+nodes {
+  position {
+    x: 46.0
+    y: -37.0
+  }
+  size {
+    x: 72.0
+    y: 31.0
+  }
+  type: TYPE_BOX
+  texture: "components/resistor_real_dark"
+  id: "icon_resistor"
+  parent: "item_resistor"
+  inherit_alpha: true
+  size_mode: SIZE_MODE_MANUAL
+}
+nodes {
+  position {
+    x: 92.0
+    y: -37.0
+  }
+  size {
+    x: 90.0
+    y: 44.0
+  }
+  color {
+    x: 0.92
+    y: 0.95
+    z: 1.0
+  }
+  type: TYPE_TEXT
+  text: "RES\n20 Ohm"
+  font: "default"
+  id: "label_resistor"
+  pivot: PIVOT_W
+  parent: "item_resistor"
+  inherit_alpha: true
+}
+nodes {
+  position {
+    x: 10.0
+    y: -96.0
+  }
+  size {
+    x: 190.0
+    y: 74.0
+  }
+  color {
+    x: 0.16
+    y: 0.20
+    z: 0.27
+  }
+  type: TYPE_BOX
+  id: "item_voltage"
+  pivot: PIVOT_NW
+  parent: "body_bg"
+  inherit_alpha: true
+}
+nodes {
+  position {
+    x: 46.0
+    y: -37.0
+  }
+  size {
+    x: 72.0
+    y: 31.0
+  }
+  type: TYPE_BOX
+  texture: "components/direct_voltage_source_real_dark"
+  id: "icon_voltage"
+  parent: "item_voltage"
+  inherit_alpha: true
+  size_mode: SIZE_MODE_MANUAL
+}
+nodes {
+  position {
+    x: 92.0
+    y: -37.0
+  }
+  size {
+    x: 90.0
+    y: 44.0
+  }
+  color {
+    x: 0.92
+    y: 0.95
+    z: 1.0
+  }
+  type: TYPE_TEXT
+  text: "VDC\n10 V"
+  font: "default"
+  id: "label_voltage"
+  pivot: PIVOT_W
+  parent: "item_voltage"
+  inherit_alpha: true
+}
+nodes {
+  position {
+    x: 10.0
+    y: -180.0
+  }
+  size {
+    x: 190.0
+    y: 74.0
+  }
+  color {
+    x: 0.16
+    y: 0.20
+    z: 0.27
+  }
+  type: TYPE_BOX
+  id: "item_current"
+  pivot: PIVOT_NW
+  parent: "body_bg"
+  inherit_alpha: true
+}
+nodes {
+  position {
+    x: 46.0
+    y: -37.0
+  }
+  size {
+    x: 72.0
+    y: 31.0
+  }
+  type: TYPE_BOX
+  texture: "components/direct_current_source_real_dark"
+  id: "icon_current"
+  parent: "item_current"
+  inherit_alpha: true
+  size_mode: SIZE_MODE_MANUAL
+}
+nodes {
+  position {
+    x: 92.0
+    y: -37.0
+  }
+  size {
+    x: 90.0
+    y: 44.0
+  }
+  color {
+    x: 0.92
+    y: 0.95
+    z: 1.0
+  }
+  type: TYPE_TEXT
+  text: "IDC\n2 A"
+  font: "default"
+  id: "label_current"
+  pivot: PIVOT_W
+  parent: "item_current"
+  inherit_alpha: true
+}
+nodes {
+  position {
+    x: 210.0
+    y: -276.0
+  }
+  size {
+    x: 18.0
+    y: 18.0
+  }
+  color {
+    x: 0.25
+    y: 0.65
+    z: 0.95
+  }
+  type: TYPE_BOX
+  id: "resize_handle"
+  pivot: PIVOT_SE
+  parent: "body_bg"
+  alpha: 0.75
+}
+nodes {
+  size {
+    x: 105.0
+    y: 45.0
+  }
+  type: TYPE_BOX
+  texture: "components/resistor_real_dark"
+  id: "drag_ghost"
+  alpha: 0.75
+  size_mode: SIZE_MODE_MANUAL
+}
+material: "/builtins/materials/gui.material"
+adjust_reference: ADJUST_REFERENCE_PARENT

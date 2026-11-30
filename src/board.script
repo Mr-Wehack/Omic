@@ -1,4 +1,33 @@
--- Управление столом: панорамирование зажатым колёсиком мыши и плавный зум через Ctrl + скролл
+-- Управление столом: панорамирование зажатым колёсиком мыши, плавный зум через Ctrl + скролл
+-- и создание новых радиодеталей, вытянутых из панели компонентов.
+
+-- Кэшированный вектор для спавна без лишних аллокаций
+local temp_spawn_pos = vmath.vector3(0, 0, 0)
+local DEFAULT_SCALE = vmath.vector3(1, 1, 1)
+
+-- Соответствие типа компонента фабрике на объекте board
+local FACTORY_BY_TYPE = {
+	[hash("resistor")] = "#resistor_factory",
+	[hash("direct_voltage_source")] = "#voltage_source_factory",
+	[hash("direct_current_source")] = "#current_source_factory"
+}
+
+-- Преобразует виртуальные экранные координаты (0..proj_w, 0..proj_h) в точные мировые координаты
+local function virtual_to_world(virt_x, virt_y)
+	local proj_w = sys.get_config_int("display.width", 960)
+	local proj_h = sys.get_config_int("display.height", 640)
+	local win_w, win_h = window.get_size()
+
+	local offset_x = -(win_w - proj_w) * 0.5
+	local offset_y = -(win_h - proj_h) * 0.5
+
+	-- Корректный расчёт с учётом любого разрешения окна и масштабирования Windows (DPI)
+	local screen_x = ((virt_x or 0) / proj_w) * win_w
+	local screen_y = ((virt_y or 0) / proj_h) * win_h
+
+	return vmath.vector3(screen_x + offset_x, screen_y + offset_y, 0)
+end
+
 function init(self)
 	msg.post(".", "acquire_input_focus")
 	-- Включаем фиксированную 2D-проекцию (1:1 пиксели), чтобы клики мыши никогда не смещались
@@ -10,20 +39,25 @@ function init(self)
 	self.last_mouse = vmath.vector3(0, 0, 0)
 end
 
--- Вспомогательная функция: преобразует экранные координаты ввода в точные мировые координаты
-local function get_mouse_world(action)
-	local proj_w = sys.get_config_int("display.width", 960)
-	local proj_h = sys.get_config_int("display.height", 640)
-	local win_w, win_h = window.get_size()
+function on_message(self, message_id, message, sender)
+	-- Создание новой детали в точке сброса из GUI-панели
+	if message_id == hash("spawn_component") then
+		local factory_url = FACTORY_BY_TYPE[message.comp_type]
+		if not factory_url then return end
 
-	local offset_x = -(win_w - proj_w) * 0.5
-	local offset_y = -(win_h - proj_h) * 0.5
+		local world_pos = virtual_to_world(message.screen_x, message.screen_y)
+		local board_pos = go.get_position()
 
-	-- Корректный расчёт с учётом любого разрешения окна и масштабирования Windows (DPI)
-	local screen_x = ((action.x or 0) / proj_w) * win_w
-	local screen_y = ((action.y or 0) / proj_h) * win_h
+		temp_spawn_pos.x = (world_pos.x - board_pos.x) / self.scale
+		temp_spawn_pos.y = (world_pos.y - board_pos.y) / self.scale
+		temp_spawn_pos.z = 0.0
 
-	return vmath.vector3(screen_x + offset_x, screen_y + offset_y, 0)
+		local new_id = factory.create(factory_url, temp_spawn_pos, vmath.quat(), nil, DEFAULT_SCALE)
+		msg.post(new_id, "set_parent", { parent_id = go.get_id(), keep_world_transform = 0 })
+
+		-- Возвращаем панели GUI приоритет обработки ввода поверх новой детали
+		msg.post("/ui#palette", "refresh_input_focus")
+	end
 end
 
 function on_input(self, action_id, action)
@@ -33,7 +67,7 @@ function on_input(self, action_id, action)
 		elseif action.released then self.ctrl_pressed = false end
 	end
 
-	local mouse_world = get_mouse_world(action)
+	local mouse_world = virtual_to_world(action.x, action.y)
 
 	-- Зажатие колёсика мыши начинает перемещение всего стола
 	if action_id == hash("mouse_middle") then

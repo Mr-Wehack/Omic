@@ -135,14 +135,8 @@ local function draw_component_debug_info(self, my_id, p1, p2)
 		state_str = "U=0.00V | I=0.00A [OPEN]"
 	end
 
-	msg.post("@render:", "draw_text", {
-		text = header_str,
-		position = wire.world_to_screen(pos.x - 55, pos.y + 52)
-	})
-	msg.post("@render:", "draw_text", {
-		text = state_str,
-		position = wire.world_to_screen(pos.x - 75, pos.y + 36)
-	})
+	wire.draw_debug_text(header_str, pos.x - 55, pos.y + 52)
+	wire.draw_debug_text(state_str, pos.x - 75, pos.y + 36)
 
 	-- Подписи узлов и полярности (для источников) прямо возле пинов
 	local n1 = wire.get_pin_node(my_id, 1)
@@ -154,14 +148,8 @@ local function draw_component_debug_info(self, my_id, p1, p2)
 	local p1_label = n1 ~= nil and string.format("%s:N%d", p1_prefix, n1) or (p1_prefix .. ":-")
 	local p2_label = n2 ~= nil and string.format("%s:N%d", p2_prefix, n2) or (p2_prefix .. ":-")
 
-	msg.post("@render:", "draw_text", {
-		text = p1_label,
-		position = wire.world_to_screen(p1.x - 22, p1.y + 22)
-	})
-	msg.post("@render:", "draw_text", {
-		text = p2_label,
-		position = wire.world_to_screen(p2.x - 22, p2.y + 22)
-	})
+	wire.draw_debug_text(p1_label, p1.x - 22, p1.y + 22)
+	wire.draw_debug_text(p2_label, p2.x - 22, p2.y + 22)
 end
 
 function init(self)
@@ -188,6 +176,11 @@ function init(self)
 
 	update_visual(self)
 	update_band_colors(self)
+end
+
+function final(self)
+	-- Гарантированная очистка реестров при любом удалении объекта
+	wire.unregister_component(go.get_id())
 end
 
 function on_message(self, message_id, message, sender)
@@ -286,14 +279,21 @@ function on_input(self, action_id, action)
 	local pin_index = get_hovered_pin(self, mouse_world.x, mouse_world.y)
 	local hovered = is_cursor_over(self, mouse_world.x, mouse_world.y)
 
-	-- Правая кнопка мыши по пину удаляет подключенный к этому краю детали провод
+	-- ПКМ: отмена протягивания, снятие провода с пина или удаление самой детали
 	if action_id == hash("right_click") and action.pressed then
 		if self.wiring_pin then
 			self.wiring_pin = nil
 			wire.clear_preview(go.get_id())
 			return true
-		elseif pin_index and self.view_mode == "real" then
-			wire.disconnect_pin(go.get_id(), pin_index)
+		end
+		if pin_index and self.view_mode == "real" then
+			if wire.disconnect_pin(go.get_id(), pin_index) then
+				return true
+			end
+		end
+		if hovered then
+			wire.unregister_component(go.get_id())
+			go.delete()
 			return true
 		end
 	end

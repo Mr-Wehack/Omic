@@ -18,6 +18,15 @@ M.THEME_COLORS = {
 	}
 }
 
+-- Экранные границы активной UI-панели для скрытия отладочного текста под ней
+M.ui_bounds = {
+	enabled = false,
+	x1 = 0.0,
+	y1 = 0.0,
+	x2 = 0.0,
+	y2 = 0.0
+}
+
 -- Преобразование идентификатора объекта в надежный строковый ключ
 local function get_id_key(id)
 	return tostring(id)
@@ -85,6 +94,24 @@ local temp_mouse_pos = vmath.vector3(0, 0, 0)
 local temp_pin_pos = vmath.vector3(0, 0, 0)
 local temp_text_pos = vmath.vector3(0, 0, 0)
 
+-- Обновление экранных границ UI-панели (в пикселях окна)
+function M.set_ui_bounds(x1, y1, x2, y2)
+	M.ui_bounds.enabled = true
+	M.ui_bounds.x1 = x1
+	M.ui_bounds.y1 = y1
+	M.ui_bounds.x2 = x2
+	M.ui_bounds.y2 = y2
+end
+
+-- Проверка пересечения прямоугольника отладочного текста с UI-панелью
+function M.is_rect_over_ui(x, y, width, height)
+	local b = M.ui_bounds
+	if not b.enabled then
+		return false
+	end
+	return (x + width) >= b.x1 and x <= b.x2 and y >= b.y1 and (y - height) <= b.y2
+end
+
 -- Перевод мировых координат в экранные координаты окна для отрисовки отладочного текста
 function M.world_to_screen(world_x, world_y)
 	local proj_w = sys.get_config_int("display.width", 960)
@@ -96,6 +123,20 @@ function M.world_to_screen(world_x, world_y)
 	temp_text_pos.y = screen_y
 	temp_text_pos.z = 0
 	return temp_text_pos
+end
+
+-- Безопасный вывод отладочного текста: не рисует поверх UI-панели
+function M.draw_debug_text(text, world_x, world_y)
+	local pos = M.world_to_screen(world_x, world_y)
+	local est_w = #text * 8.0
+	local est_h = 14.0
+	if M.is_rect_over_ui(pos.x, pos.y, est_w, est_h) then
+		return
+	end
+	msg.post("@render:", "draw_text", {
+		text = text,
+		position = pos
+	})
 end
 
 -- Получение номера узла для конкретного пина детали
@@ -119,6 +160,51 @@ function M.register_component_data(id, comp_type, value)
 		if comp_type then comp.comp_type = comp_type end
 		if value then comp.value = value end
 	end
+end
+
+-- Полное удаление детали из реестров и отключение всех ее проводов
+function M.unregister_component(id)
+	local key = get_id_key(id)
+	if not rawget(M.pins, key) and not rawget(M.components, key) then
+		return
+	end
+
+	-- Удаляем все провода, подключенные к удаляемой детали
+	for i = #M.connections, 1, -1 do
+		local conn = M.connections[i]
+		if conn.from_key == key or conn.to_key == key then
+			table.remove(M.connections, i)
+		end
+	end
+
+	rawset(M.pins, key, nil)
+	rawset(M.components, key, nil)
+	rawset(M.previews, key, nil)
+	rawset(M.circuit_results.branches, key, nil)
+
+	-- Если удалена ведущая деталь отрисовки, передаем роль другой оставшейся детали
+	if M.master_key == key then
+		M.master_key = nil
+		for other_key in pairs(M.pins) do
+			M.master_key = other_key
+			break
+		end
+	end
+
+	-- Если проводов больше нет, скрываем меш
+	if #M.connections == 0 and M.mesh_id then
+		local has_preview = false
+		for _ in pairs(M.previews) do
+			has_preview = true
+			break
+		end
+		if not has_preview then
+			msg.post(M.mesh_id, "disable")
+		end
+	end
+
+	print(string.format("[Omic Редактор] Удалена деталь %s", key))
+	M.recalculate_circuit()
 end
 
 -- Регистрация физических координат пинов детали каждый кадр и авторегистрация параметров
@@ -726,10 +812,7 @@ function M.render_all(wire_color, caller_id)
 				wire_info = string.format("W#%d [Node %s] (Open)", wc.wire_idx, tostring(node_id or "?"))
 			end
 
-			msg.post("@render:", "draw_text", {
-				text = wire_info,
-				position = M.world_to_screen(mid_pt.x - 45, mid_pt.y + 10)
-			})
+			M.draw_debug_text(wire_info, mid_pt.x - 45, mid_pt.y + 10)
 		end
 	end
 
