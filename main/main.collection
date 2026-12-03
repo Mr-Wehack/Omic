@@ -1,5 +1,12 @@
 name: "main"
 instances {
+  id: "bg_grid"
+  prototype: "/assets/grid/bg_grid.go"
+  position {
+    z: -0.5
+  }
+}
+instances {
   id: "resistor"
   prototype: "/assets/prefabs/resistor.go"
   position {

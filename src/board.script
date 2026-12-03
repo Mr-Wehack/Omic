@@ -1,9 +1,38 @@
--- Управление столом: панорамирование зажатым колёсиком мыши, плавный зум через Ctrl + скролл
--- и создание новых радиодеталей, вытянутых из панели компонентов.
+-- Управление столом: бесконечная шейдерная сетка, смена тем и режима Реал/ГОСТ,
+-- панорамирование, плавный зум через Ctrl + скролл, спавн деталей, рендер проводов и счётчик FPS.
+local wire = require("src.wire")
 
--- Кэшированный вектор для спавна без лишних аллокаций
+-- Кэшированные векторы для минимизации сборки мусора
 local temp_spawn_pos = vmath.vector3(0, 0, 0)
+local temp_scale_vec = vmath.vector3(1, 1, 1)
+local temp_grid_screen = vmath.vector4(960, 640, 960, 640)
+local temp_grid_board = vmath.vector4(0, 0, 1, 40)
 local DEFAULT_SCALE = vmath.vector3(1, 1, 1)
+local IDENTITY_QUAT = vmath.quat()
+
+local PROJ_W = sys.get_config_int("display.width", 960)
+local PROJ_H = sys.get_config_int("display.height", 640)
+
+-- Базовый шаг мелкой сетки в локальных координатах стола (/board)
+local GRID_STEP = 40.0
+local GRID_MESH_URL = "/bg_grid#mesh"
+
+-- Интервал вывода FPS в консоль (в секундах)
+local FPS_LOG_INTERVAL = 1.0
+
+-- Палитра фона и сетки для тёмной и светлой тем
+local GRID_THEMES = {
+	dark = {
+		bg    = vmath.vector4(0.08, 0.10, 0.13, 1.0),
+		minor = vmath.vector4(0.22, 0.27, 0.35, 0.38),
+		major = vmath.vector4(0.30, 0.38, 0.50, 0.62)
+	},
+	light = {
+		bg    = vmath.vector4(0.92, 0.94, 0.97, 1.0),
+		minor = vmath.vector4(0.72, 0.77, 0.84, 0.45),
+		major = vmath.vector4(0.56, 0.63, 0.73, 0.68)
+	}
+}
 
 -- Соответствие типа компонента фабрике на объекте board
 local FACTORY_BY_TYPE = {
@@ -12,20 +41,62 @@ local FACTORY_BY_TYPE = {
 	[hash("direct_current_source")] = "#current_source_factory"
 }
 
--- Преобразует виртуальные экранные координаты (0..proj_w, 0..proj_h) в точные мировые координаты
+-- Преобразует виртуальные экранные координаты (0..PROJ_W, 0..PROJ_H) в точные мировые координаты
 local function virtual_to_world(virt_x, virt_y)
-	local proj_w = sys.get_config_int("display.width", 960)
-	local proj_h = sys.get_config_int("display.height", 640)
 	local win_w, win_h = window.get_size()
+	local offset_x = -(win_w - PROJ_W) * 0.5
+	local offset_y = -(win_h - PROJ_H) * 0.5
 
-	local offset_x = -(win_w - proj_w) * 0.5
-	local offset_y = -(win_h - proj_h) * 0.5
-
-	-- Корректный расчёт с учётом любого разрешения окна и масштабирования Windows (DPI)
-	local screen_x = ((virt_x or 0) / proj_w) * win_w
-	local screen_y = ((virt_y or 0) / proj_h) * win_h
+	local screen_x = ((virt_x or 0) / PROJ_W) * win_w
+	local screen_y = ((virt_y or 0) / PROJ_H) * win_h
 
 	return vmath.vector3(screen_x + offset_x, screen_y + offset_y, 0)
+end
+
+-- Передача текущих параметров окна и трансформации стола в шейдер бесконечной сетки
+local function update_grid_uniforms(board_x, board_y, board_scale)
+	local win_w, win_h = window.get_size()
+	temp_grid_screen.x = win_w
+	temp_grid_screen.y = win_h
+	temp_grid_screen.z = PROJ_W
+	temp_grid_screen.w = PROJ_H
+	go.set(GRID_MESH_URL, "u_screen", temp_grid_screen)
+
+	temp_grid_board.x = board_x
+	temp_grid_board.y = board_y
+	temp_grid_board.z = board_scale
+	temp_grid_board.w = GRID_STEP
+	go.set(GRID_MESH_URL, "u_board", temp_grid_board)
+end
+
+-- Применение темы к фону, сетке, проводам и всем деталям на столе
+local function apply_scene_theme(theme_mode)
+	local gt = GRID_THEMES[theme_mode] or GRID_THEMES.dark
+	msg.post("@render:", "clear_color", { color = gt.bg })
+	go.set(GRID_MESH_URL, "u_bg_color", gt.bg)
+	go.set(GRID_MESH_URL, "u_minor_color", gt.minor)
+	go.set(GRID_MESH_URL, "u_major_color", gt.major)
+
+	wire.set_theme_mode(theme_mode)
+
+	local theme_msg = { theme_mode = theme_mode }
+	for _, comp in pairs(wire.components) do
+		if comp.raw_id then
+			msg.post(comp.raw_id, "set_theme_mode", theme_msg)
+		end
+	end
+end
+
+-- Применение режима отображения (real / gost) ко всем проводам и деталям на столе
+local function apply_scene_view_mode(view_mode)
+	wire.set_view_mode(view_mode)
+
+	local view_msg = { view_mode = view_mode }
+	for _, comp in pairs(wire.components) do
+		if comp.raw_id then
+			msg.post(comp.raw_id, "set_view_mode", view_msg)
+		end
+	end
 end
 
 function init(self)
@@ -37,11 +108,63 @@ function init(self)
 	self.ctrl_pressed = false
 	self.scale = 1.0
 	self.last_mouse = vmath.vector3(0, 0, 0)
+
+	-- Накопители для подсчёта FPS без создания мусора каждый кадр
+	self.fps_timer = 0.0
+	self.fps_frames = 0
+	self.fps_max_dt = 0.0
+
+	local pos = go.get_position()
+	wire.set_board_transform(pos.x, pos.y, self.scale)
+	update_grid_uniforms(pos.x, pos.y, self.scale)
+
+	-- Задаём стартовую тему фона и сетки
+	apply_scene_theme(wire.theme_mode or "dark")
+end
+
+function update(self, dt)
+	local pos = go.get_position()
+	wire.set_board_transform(pos.x, pos.y, self.scale)
+	update_grid_uniforms(pos.x, pos.y, self.scale)
+
+	-- Централизованный рендер всех проводов ровно один раз за кадр
+	wire.render_all()
+
+	-- Подсчёт FPS и пикового времени кадра
+	self.fps_timer = self.fps_timer + dt
+	self.fps_frames = self.fps_frames + 1
+	if dt > self.fps_max_dt then
+		self.fps_max_dt = dt
+	end
+
+	if self.fps_timer >= FPS_LOG_INTERVAL then
+		local fps = self.fps_frames / self.fps_timer
+		local avg_ms = (self.fps_timer / self.fps_frames) * 1000.0
+		local max_ms = self.fps_max_dt * 1000.0
+		print(string.format("[Omic FPS] %.1f FPS | кадр: %.2f мс (пик: %.2f мс) | проводов: %d",
+			fps, avg_ms, max_ms, #wire.connections))
+
+		self.fps_timer = 0.0
+		self.fps_frames = 0
+		self.fps_max_dt = 0.0
+	end
 end
 
 function on_message(self, message_id, message, sender)
-	-- Создание новой детали в точке сброса из GUI-панели
-	if message_id == hash("spawn_component") then
+	-- Смена темы сцены по команде из GUI-панели
+	if message_id == hash("set_theme_mode") then
+		if message.theme_mode then
+			apply_scene_theme(message.theme_mode)
+		end
+
+		-- Смена режима отображения (Реал / ГОСТ) по команде из GUI-панели
+	elseif message_id == hash("set_view_mode") then
+		if message.view_mode then
+			apply_scene_view_mode(message.view_mode)
+		end
+
+		-- Создание новой детали в точке сброса из GUI-панели
+	elseif message_id == hash("spawn_component") then
 		local factory_url = FACTORY_BY_TYPE[message.comp_type]
 		if not factory_url then return end
 
@@ -52,7 +175,7 @@ function on_message(self, message_id, message, sender)
 		temp_spawn_pos.y = (world_pos.y - board_pos.y) / self.scale
 		temp_spawn_pos.z = 0.0
 
-		local new_id = factory.create(factory_url, temp_spawn_pos, vmath.quat(), nil, DEFAULT_SCALE)
+		local new_id = factory.create(factory_url, temp_spawn_pos, IDENTITY_QUAT, nil, DEFAULT_SCALE)
 		msg.post(new_id, "set_parent", { parent_id = go.get_id(), keep_world_transform = 0 })
 
 		-- Возвращаем панели GUI приоритет обработки ввода поверх новой детали
@@ -83,7 +206,9 @@ function on_input(self, action_id, action)
 	if not action_id and self.is_panning then
 		local delta = mouse_world - self.last_mouse
 		self.last_mouse = mouse_world
-		go.set_position(go.get_position() + delta)
+		local new_pos = go.get_position() + delta
+		go.set_position(new_pos)
+		wire.set_board_transform(new_pos.x, new_pos.y, self.scale)
 	end
 
 	-- Масштабирование (зум) к курсору при зажатом Ctrl
@@ -111,8 +236,13 @@ function on_input(self, action_id, action)
 			pos.x = mouse_world.x + dx * scale_factor
 			pos.y = mouse_world.y + dy * scale_factor
 
+			temp_scale_vec.x = self.scale
+			temp_scale_vec.y = self.scale
+			temp_scale_vec.z = 1.0
+
 			go.set_position(pos)
-			go.set_scale(vmath.vector3(self.scale, self.scale, 1))
+			go.set_scale(temp_scale_vec)
+			wire.set_board_transform(pos.x, pos.y, self.scale)
 		end
 	end
 end

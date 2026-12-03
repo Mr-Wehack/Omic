@@ -1,22 +1,43 @@
--- Модуль генерации, отрисовки меша, отладки и анализа топологии проводов
+-- Модуль генерации, отрисовки меша (Безье в Реал / прямые углы 90° в ГОСТ),
+-- отладки и анализа топологии проводов.
 local solver = require("src.core.solver")
 
 local M = {}
 
-M.THICKNESS = 10.0 -- Базовая толщина провода
-M.SEGMENTS = 48    -- Количество сегментов кривой Безье
+M.THICKNESS = 10.0       -- Базовая толщина провода в режиме Реал
+M.GOST_THICKNESS = 5.0   -- Толщина линий соединений в режиме ГОСТ
+M.SEGMENTS = 48          -- Количество сегментов кривой Безье
+local ORTHO_MAX_SEGS = 8 -- Запас сегментов на один ортогональный провод (без пересоздания буфера)
 
--- Цветовые палитры для темного и светлого режимов
+-- Кэшируем виртуальное разрешение проекта один раз при загрузке
+local PROJ_W = sys.get_config_int("display.width", 960)
+local PROJ_H = sys.get_config_int("display.height", 640)
+
+-- Порог сравнения координат для отслеживания изменений (грязный флаг)
+local POS_EPS = 0.0001
+
+-- Цветовые палитры для темного и светлого режимов (Реал и ГОСТ)
 M.THEME_COLORS = {
 	dark = {
-		wire = vmath.vector4(0.25, 0.65, 0.95, 1.0),     -- Основной провод
-		preview = vmath.vector4(0.45, 0.80, 1.0, 0.55)   -- Предпросмотр при тянущемся проводе
+		wire         = vmath.vector4(0.25, 0.65, 0.95, 1.0),
+		preview      = vmath.vector4(0.45, 0.80, 1.00, 0.55),
+		gost_wire    = vmath.vector4(0.86, 0.91, 0.97, 1.0),
+		gost_preview = vmath.vector4(0.45, 0.80, 1.00, 0.65)
 	},
 	light = {
-		wire = vmath.vector4(0.10, 0.40, 0.75, 1.0),     -- Основной провод
-		preview = vmath.vector4(0.10, 0.40, 0.75, 0.50)  -- Предпросмотр
+		wire         = vmath.vector4(0.10, 0.40, 0.75, 1.0),
+		preview      = vmath.vector4(0.10, 0.40, 0.75, 0.50),
+		gost_wire    = vmath.vector4(0.12, 0.16, 0.22, 1.0),
+		gost_preview = vmath.vector4(0.15, 0.48, 0.85, 0.65)
 	}
 }
+
+-- Текущие режимы отображения и трансформация стола (/board)
+M.theme_mode = "dark"
+M.view_mode = "real"
+M.board_x = 0.0
+M.board_y = 0.0
+M.board_scale = 1.0
 
 -- Экранные границы активной UI-панели для скрытия отладочного текста под ней
 M.ui_bounds = {
@@ -63,7 +84,7 @@ local key_norm_mt = {
 	end
 }
 
--- Реестр пинов по ключу объекта
+-- Реестр пинов по ключу объекта (в локальных координатах стола /board)
 M.pins = setmetatable({}, key_norm_mt)
 
 -- Реестр параметров радиодеталей по ключу объекта
@@ -83,16 +104,63 @@ M.circuit_results = {
 	pin_nodes = {}
 }
 
--- Идентификатор объекта с мешем и буфер вершин для видеокарты
+-- Кэшированное состояние меша и буфера вершин
 M.mesh_id = nil
+M.mesh_res = nil
+M.mesh_enabled = false
 M.buf = nil
 M.buf_vertex_count = 0
-M.master_key = nil
+M.mesh_dirty = true
 
--- Кэшированные векторы для минимизации сборки мусора
-local temp_mouse_pos = vmath.vector3(0, 0, 0)
-local temp_pin_pos = vmath.vector3(0, 0, 0)
+-- Переиспользуемые векторы и сообщения для минимизации сборки мусора
+local ZERO_VEC = vmath.vector3(0, 0, 0)
+local ONE_VEC = vmath.vector3(1, 1, 1)
+local IDENTITY_QUAT = vmath.quat()
 local temp_text_pos = vmath.vector3(0, 0, 0)
+local temp_text_msg = { text = "", position = temp_text_pos }
+
+-- Переиспользуемые скалярные массивы для Безье и ортогональных ломаных без аллокаций
+local pts_x = {}
+local pts_y = {}
+local seg_dx = {}
+local seg_dy = {}
+local left_x = {}
+local left_y = {}
+local right_x = {}
+local right_y = {}
+
+local raw_ox = {}
+local raw_oy = {}
+local clean_ox = {}
+local clean_oy = {}
+
+-- Обновление кэшированной трансформации стола (/board)
+function M.set_board_transform(x, y, scale)
+	M.board_x = x or 0.0
+	M.board_y = y or 0.0
+	M.board_scale = scale or 1.0
+end
+
+-- Перевод локальных координат стола (/board) в мировые координаты
+function M.local_to_world(lx, ly)
+	return M.board_x + lx * M.board_scale, M.board_y + ly * M.board_scale
+end
+
+-- Переключение темы проводов
+function M.set_theme_mode(theme_mode)
+	if theme_mode and M.theme_mode ~= theme_mode then
+		M.theme_mode = theme_mode
+		M.mesh_dirty = true
+	end
+end
+
+-- Переключение режима отображения (real / gost)
+function M.set_view_mode(view_mode)
+	if view_mode and M.view_mode ~= view_mode then
+		M.view_mode = view_mode
+		M.mesh_dirty = true
+	end
+end
 
 -- Обновление экранных границ UI-панели (в пикселях окна)
 function M.set_ui_bounds(x1, y1, x2, y2)
@@ -114,13 +182,9 @@ end
 
 -- Перевод мировых координат в экранные координаты окна для отрисовки отладочного текста
 function M.world_to_screen(world_x, world_y)
-	local proj_w = sys.get_config_int("display.width", 960)
-	local proj_h = sys.get_config_int("display.height", 640)
 	local win_w, win_h = window.get_size()
-	local screen_x = world_x + (win_w - proj_w) * 0.5
-	local screen_y = world_y + (win_h - proj_h) * 0.5
-	temp_text_pos.x = screen_x
-	temp_text_pos.y = screen_y
+	temp_text_pos.x = world_x + (win_w - PROJ_W) * 0.5
+	temp_text_pos.y = world_y + (win_h - PROJ_H) * 0.5
 	temp_text_pos.z = 0
 	return temp_text_pos
 end
@@ -133,10 +197,9 @@ function M.draw_debug_text(text, world_x, world_y)
 	if M.is_rect_over_ui(pos.x, pos.y, est_w, est_h) then
 		return
 	end
-	msg.post("@render:", "draw_text", {
-		text = text,
-		position = pos
-	})
+	temp_text_msg.text = text
+	temp_text_msg.position = pos
+	msg.post("@render:", "draw_text", temp_text_msg)
 end
 
 -- Получение номера узла для конкретного пина детали
@@ -169,7 +232,6 @@ function M.unregister_component(id)
 		return
 	end
 
-	-- Удаляем все провода, подключенные к удаляемой детали
 	for i = #M.connections, 1, -1 do
 		local conn = M.connections[i]
 		if conn.from_key == key or conn.to_key == key then
@@ -181,92 +243,73 @@ function M.unregister_component(id)
 	rawset(M.components, key, nil)
 	rawset(M.previews, key, nil)
 	rawset(M.circuit_results.branches, key, nil)
-
-	-- Если удалена ведущая деталь отрисовки, передаем роль другой оставшейся детали
-	if M.master_key == key then
-		M.master_key = nil
-		for other_key in pairs(M.pins) do
-			M.master_key = other_key
-			break
-		end
-	end
-
-	-- Если проводов больше нет, скрываем меш
-	if #M.connections == 0 and M.mesh_id then
-		local has_preview = false
-		for _ in pairs(M.previews) do
-			has_preview = true
-			break
-		end
-		if not has_preview then
-			msg.post(M.mesh_id, "disable")
-		end
-	end
+	M.mesh_dirty = true
 
 	print(string.format("[Omic Редактор] Удалена деталь %s", key))
 	M.recalculate_circuit()
 end
 
--- Регистрация физических координат пинов детали каждый кадр и авторегистрация параметров
-function M.register_pins(id, p1_pos, p1_dir, p2_pos, p2_dir, scale, comp_type, value)
+-- Регистрация локальных координат и направлений пинов детали (в координатах /board, без аллокаций)
+function M.register_pins(id, p1x, p1y, d1x, d1y, p2x, p2y, d2x, d2y, scale, comp_type, value)
 	local key = get_id_key(id)
-	if not M.master_key then
-		M.master_key = key
-	end
+	scale = scale or 1.0
 
 	local p = rawget(M.pins, key)
 	if not p then
 		rawset(M.pins, key, {
 			raw_id = id,
-			scale = scale or 1.0,
-			[1] = { pos = p1_pos, dir = p1_dir },
-			[2] = { pos = p2_pos, dir = p2_dir }
+			scale = scale,
+			[1] = { x = p1x, y = p1y, dx = d1x, dy = d1y },
+			[2] = { x = p2x, y = p2y, dx = d2x, dy = d2y }
 		})
+		M.mesh_dirty = true
 	else
+		local pin1 = p[1]
+		local pin2 = p[2]
+		if math.abs(pin1.x - p1x) > POS_EPS
+		or math.abs(pin1.y - p1y) > POS_EPS
+		or math.abs(pin1.dx - d1x) > POS_EPS
+		or math.abs(pin1.dy - d1y) > POS_EPS
+		or math.abs(pin2.x - p2x) > POS_EPS
+		or math.abs(pin2.y - p2y) > POS_EPS
+		or math.abs(pin2.dx - d2x) > POS_EPS
+		or math.abs(pin2.dy - d2y) > POS_EPS
+		or math.abs(p.scale - scale) > POS_EPS then
+			pin1.x, pin1.y, pin1.dx, pin1.dy = p1x, p1y, d1x, d1y
+			pin2.x, pin2.y, pin2.dx, pin2.dy = p2x, p2y, d2x, d2y
+			p.scale = scale
+			M.mesh_dirty = true
+		end
 		p.raw_id = id
-		p.scale = scale or 1.0
-		p[1].pos = p1_pos
-		p[1].dir = p1_dir
-		p[2].pos = p2_pos
-		p[2].dir = p2_dir
 	end
 
-	-- Автоматическое чтение параметров детали если они еще не были зарегистрированы
-	if not rawget(M.components, key) or comp_type or value then
-		if not comp_type then
-			local ok_t, t_val = pcall(go.get, "#", "comp_type")
-			if ok_t then comp_type = t_val end
-		end
-		if not value then
-			local ok_v, v_val = pcall(go.get, "#", "value")
-			if ok_v then value = v_val end
-		end
+	local comp = rawget(M.components, key)
+	if not comp then
 		M.register_component_data(id, comp_type, value)
+	else
+		if comp_type and comp.comp_type ~= comp_type then comp.comp_type = comp_type end
+		if value and comp.value ~= value then comp.value = value end
 	end
 end
 
--- Поиск ближайшего пина к курсору мыши
-function M.find_closest_pin(mouse_x, mouse_y, hit_radius, ignore_id, ignore_pin)
-	temp_mouse_pos.x = mouse_x
-	temp_mouse_pos.y = mouse_y
-	temp_mouse_pos.z = 0
-
+-- Поиск ближайшего пина к курсору мыши (координаты и радиус в локальном пространстве /board)
+function M.find_closest_pin(mouse_lx, mouse_ly, hit_radius, ignore_id, ignore_pin)
 	local ignore_key = ignore_id and get_id_key(ignore_id) or nil
 	local best_key = nil
 	local best_pin = nil
-	local best_dist = math.huge
+	local best_dist_sq = math.huge
 
 	for key, pins_data in pairs(M.pins) do
+		local base_r = math.max(hit_radius, 35.0 * (pins_data.scale or 1.0))
+		local base_r_sq = base_r * base_r
 		for pin_idx = 1, 2 do
 			if not (key == ignore_key and pin_idx == ignore_pin) then
-				local target_radius = math.max(hit_radius, 35.0 * (pins_data.scale or 1.0))
-				temp_pin_pos.x = pins_data[pin_idx].pos.x
-				temp_pin_pos.y = pins_data[pin_idx].pos.y
-				temp_pin_pos.z = 0
-
-				local dist = vmath.length(temp_pin_pos - temp_mouse_pos)
-				if dist <= target_radius and dist < best_dist then
-					best_dist = dist
+				local pin = pins_data[pin_idx]
+				local dx = pin.x - mouse_lx
+				local dy = pin.y - mouse_ly
+				local dist_sq = dx * dx + dy * dy
+				if dist_sq <= base_r_sq and dist_sq < best_dist_sq then
+					best_dist_sq = dist_sq
 					best_key = key
 					best_pin = pin_idx
 				end
@@ -283,7 +326,6 @@ function M.connect(from_id, from_pin, to_id, to_pin)
 
 	if from_key == to_key and from_pin == to_pin then return end
 
-	-- Проверка на дубликат чтобы не создавать второй провод поверх существующего
 	for _, conn in ipairs(M.connections) do
 		local same_dir = (conn.from_key == from_key and conn.from_pin == from_pin and conn.to_key == to_key and conn.to_pin == to_pin)
 		local rev_dir  = (conn.from_key == to_key and conn.from_pin == to_pin and conn.to_key == from_key and conn.to_pin == from_pin)
@@ -301,7 +343,7 @@ function M.connect(from_id, from_pin, to_id, to_pin)
 		to_pin = to_pin
 	})
 
-	-- Сразу пересчитываем электрическую цепь после нового соединения
+	M.mesh_dirty = true
 	M.recalculate_circuit()
 end
 
@@ -310,7 +352,6 @@ function M.disconnect_pin(id, pin_idx)
 	local key = get_id_key(id)
 	local removed = false
 
-	-- Ищем с конца списка последнее соединение на этом пине и удаляем его
 	for i = #M.connections, 1, -1 do
 		local conn = M.connections[i]
 		if (conn.from_key == key and conn.from_pin == pin_idx) or (conn.to_key == key and conn.to_pin == pin_idx) then
@@ -321,6 +362,7 @@ function M.disconnect_pin(id, pin_idx)
 	end
 
 	if removed then
+		M.mesh_dirty = true
 		print(string.format("[Omic Редактор] Удален провод от детали %s (пин %d)", key, pin_idx))
 		M.recalculate_circuit()
 	end
@@ -338,7 +380,6 @@ function M.recalculate_circuit()
 		return
 	end
 
-	-- Строим список смежности для всех соединенных проводами пинов
 	local adj = {}
 	local active_pins = {}
 
@@ -358,7 +399,6 @@ function M.recalculate_circuit()
 		table.insert(adj[k2], k1)
 	end
 
-	-- Обход в глубину для группировки соединенных пинов в единые электрические узлы
 	local pin_to_raw_node = {}
 	local raw_node_count = 0
 
@@ -378,12 +418,10 @@ function M.recalculate_circuit()
 		end
 	end
 
-	-- Сохраняем предварительные номера узлов для отображения на пинах и проводах
 	for pin_key, r_node in pairs(pin_to_raw_node) do
 		M.circuit_results.pin_nodes[pin_key] = r_node
 	end
 
-	-- Подсчитываем общее число известных деталей и собираем подключенные с двух сторон детали
 	local total_registered = 0
 	local connected_components = {}
 	local has_shorted_voltage_source = false
@@ -394,12 +432,10 @@ function M.recalculate_circuit()
 		local r2 = pin_to_raw_node[get_pin_key(comp_key, 2)]
 		local solver_type = resolve_solver_type(comp_data.comp_type)
 
-		-- Проверка на прямое короткое замыкание источника напряжения (оба пина в одном узле)
 		if r1 and r2 and r1 == r2 and solver_type == "voltage_source" then
 			has_shorted_voltage_source = true
 		end
 
-		-- Деталь должна быть подключена обоими концами к разным узлам
 		if r1 and r2 and r1 ~= r2 then
 			table.insert(connected_components, {
 				key = comp_key,
@@ -420,7 +456,6 @@ function M.recalculate_circuit()
 		return
 	end
 
-	-- Отсекаем висячие ветви, через которые не может течь замкнутый ток
 	local valid_components = connected_components
 	local pruned = true
 	while pruned do
@@ -442,7 +477,6 @@ function M.recalculate_circuit()
 		valid_components = next_list
 	end
 
-	-- Находим все уникальные узлы, оставшиеся в замкнутом контуре
 	local active_raw_nodes = {}
 	local active_raw_nodes_list = {}
 	for _, comp in ipairs(valid_components) do
@@ -466,7 +500,6 @@ function M.recalculate_circuit()
 		return
 	end
 
-	-- Выбираем базовый узел Земля (потенциал 0 В): приоритетно минус источника напряжения, затем тока
 	local ground_raw_node = nil
 	for _, comp in ipairs(valid_components) do
 		if comp.type == "voltage_source" then
@@ -486,7 +519,6 @@ function M.recalculate_circuit()
 		ground_raw_node = active_raw_nodes_list[1]
 	end
 
-	-- Переиндексация узлов для решателя: Земля получает индекс 0, остальные по порядку
 	local raw_to_solver_node = {}
 	raw_to_solver_node[ground_raw_node] = 0
 	local solver_nodes_count = 0
@@ -498,14 +530,12 @@ function M.recalculate_circuit()
 		end
 	end
 
-	-- Обновляем номера узлов для пинов в соответствии с индексами решателя
 	for pin_key, r_node in pairs(pin_to_raw_node) do
 		if raw_to_solver_node[r_node] ~= nil then
 			M.circuit_results.pin_nodes[pin_key] = raw_to_solver_node[r_node]
 		end
 	end
 
-	-- Формируем итоговый массив компонентов для передачи в математический модуль solver.lua
 	local solver_components = {}
 	for _, comp in ipairs(valid_components) do
 		local n1 = raw_to_solver_node[comp.raw_n1]
@@ -513,35 +543,19 @@ function M.recalculate_circuit()
 
 		if comp.type == "resistor" then
 			table.insert(solver_components, {
-				key = comp.key,
-				raw_id = comp.raw_id,
-				type = "resistor",
-				n1 = n1,
-				n2 = n2,
-				r = comp.value
+				key = comp.key, raw_id = comp.raw_id, type = "resistor", n1 = n1, n2 = n2, r = comp.value
 			})
 		elseif comp.type == "voltage_source" then
 			table.insert(solver_components, {
-				key = comp.key,
-				raw_id = comp.raw_id,
-				type = "voltage_source",
-				n1 = n1,
-				n2 = n2,
-				v = comp.value
+				key = comp.key, raw_id = comp.raw_id, type = "voltage_source", n1 = n1, n2 = n2, v = comp.value
 			})
 		else
 			table.insert(solver_components, {
-				key = comp.key,
-				raw_id = comp.raw_id,
-				type = "current_source",
-				n1 = n1,
-				n2 = n2,
-				i = comp.value
+				key = comp.key, raw_id = comp.raw_id, type = "current_source", n1 = n1, n2 = n2, i = comp.value
 			})
 		end
 	end
 
-	-- Вызов математического решателя MNA
 	local potentials, vs_currents = solver.solve_circuit(solver_nodes_count, solver_components)
 	if not potentials then
 		print("[Omic Ошибка] Матрица схемы вырождена: возможно КЗ источников напряжения, конфликт ЭДС или нет пути для тока.")
@@ -552,13 +566,11 @@ function M.recalculate_circuit()
 	M.circuit_results.is_solved = true
 	M.circuit_results.potentials = potentials
 
-	-- Вывод рассчитанных потенциалов всех узлов
 	for node_idx = 0, solver_nodes_count do
 		print(string.format("  Потенциал Узла [%d] = %.4f В", node_idx, potentials[node_idx] or 0))
 	end
 	print("------------------------------------------")
 
-	-- Расчет и вывод физических величин для каждой радиодетали
 	for _, comp in ipairs(solver_components) do
 		local u, i, signed_i = solver.get_branch_values(comp, potentials, vs_currents)
 		local power = u * i
@@ -584,261 +596,575 @@ function M.recalculate_circuit()
 	print("==========================================")
 end
 
-function M.set_preview(id, start_pos, start_dir, end_pos, end_dir, color, scale)
+-- Установка предпросмотра тянущегося провода (в локальных координатах /board)
+function M.set_preview(id, sx, sy, sdx, sdy, ex, ey, edx, edy, color, scale)
 	local key = get_id_key(id)
-	rawset(M.previews, key, {
-		start_pos = start_pos,
-		start_dir = start_dir,
-		end_pos = end_pos,
-		end_dir = end_dir,
-		color = color,
-		scale = scale
-	})
+	local prev = rawget(M.previews, key)
+	scale = scale or 1.0
+
+	if not prev then
+		rawset(M.previews, key, {
+			sx = sx, sy = sy, sdx = sdx, sdy = sdy,
+			ex = ex, ey = ey, edx = edx, edy = edy,
+			color = color, scale = scale
+		})
+		M.mesh_dirty = true
+	else
+		if math.abs(prev.sx - sx) > POS_EPS
+		or math.abs(prev.sy - sy) > POS_EPS
+		or math.abs(prev.ex - ex) > POS_EPS
+		or math.abs(prev.ey - ey) > POS_EPS
+		or prev.edx ~= edx
+		or prev.edy ~= edy
+		or prev.color ~= color
+		or math.abs(prev.scale - scale) > POS_EPS then
+			prev.sx, prev.sy, prev.sdx, prev.sdy = sx, sy, sdx, sdy
+			prev.ex, prev.ey, prev.edx, prev.edy = ex, ey, edx, edy
+			prev.color = color
+			prev.scale = scale
+			M.mesh_dirty = true
+		end
+	end
 end
 
+-- Очистка предпросмотра провода
 function M.clear_preview(id)
 	local key = get_id_key(id)
-	rawset(M.previews, key, nil)
+	if rawget(M.previews, key) ~= nil then
+		rawset(M.previews, key, nil)
+		M.mesh_dirty = true
+	end
 end
 
--- Расчет контрольных точек кубической кривой Безье с плавным огибанием корпуса детали
-function M.get_control_points(start_pos, start_dir, end_pos, end_dir, scale)
+-- Приведение произвольного вектора направления к ближайшей координатной оси (для ГОСТ 90°)
+local function snap_to_axis(dx, dy)
+	if math.abs(dx) >= math.abs(dy) then
+		return (dx >= 0) and 1.0 or -1.0, 0.0
+	else
+		return 0.0, (dy >= 0) and 1.0 or -1.0
+	end
+end
+
+-- Умная ортогональная трассировка (90°): чистый Г-угол / П-скоба / Z-изгиб или обход корпуса детали
+local function build_ortho_polyline(sx, sy, sdx, sdy, ex, ey, edx, edy, scale)
 	scale = scale or 1.0
-	local delta = end_pos - start_pos
-	local dist = vmath.length(delta)
-	local base_len = math.max(40.0 * scale, dist * 0.35)
+	local stub = 28.0 * scale      -- Минимальный прямой выход от контакта
+	local detour = 70.0 * scale    -- Отступ при обходе корпуса детали
+	local body_clear = 65.0 * scale -- Половина высоты/ширины корпуса с запасом
 
-	local p0 = start_pos
-	local p3 = end_pos
+	local asx, asy = snap_to_axis(sdx, sdy)
+	local x1 = sx + asx * stub
+	local y1 = sy + asy * stub
 
-	-- Вторая контрольная точка (выход из стартового пина)
-	local p1 = p0 + start_dir * base_len
-	local THRESHOLD = 0.7
+	local n = 0
+	local function push_raw(x, y)
+		n = n + 1
+		raw_ox[n] = x
+		raw_oy[n] = y
+	end
 
-	if dist > 0.1 then
-		local dir_to_target = delta / dist
-		local dot_start = start_dir.x * dir_to_target.x + start_dir.y * dir_to_target.y
-		if dot_start < THRESHOLD then
-			local normal = vmath.vector3(-start_dir.y, start_dir.x, 0)
-			local cross_z = start_dir.x * dir_to_target.y - start_dir.y * dir_to_target.x
-			local side = (cross_z >= 0) and 1 or -1
-			local intensity = (THRESHOLD - dot_start)
-			local bulge = intensity * math.min(base_len, 220.0 * scale) * 0.75
-			p1 = p1 + normal * (side * bulge)
+	push_raw(sx, sy)
+
+	if edx and edy then
+		local aex, aey = snap_to_axis(edx, edy)
+		local x2 = ex + aex * stub
+		local y2 = ey + aey * stub
+
+		if asx ~= 0.0 and aex ~= 0.0 then
+			-- Оба пина горизонтальные
+			if asx == aex then
+				-- Смотрят в одну сторону: чистая П-образная скоба по внешнему краю без лишних ступенек
+				local outer_x = (asx > 0.0) and math.max(x1, x2) or math.min(x1, x2)
+				push_raw(outer_x, sy)
+				push_raw(outer_x, ey)
+			elseif (x2 - x1) * asx >= 0.0 then
+				-- Смотрят навстречу друг другу: аккуратный Z-изгиб по центру
+				local mid_x = (x1 + x2) * 0.5
+				push_raw(mid_x, sy)
+				push_raw(mid_x, ey)
+			else
+				-- Смотрят в противоположные стороны / перекрываются: обходим корпуса деталей
+				local mid_y
+				if math.abs(ey - sy) >= body_clear * 2.0 then
+					mid_y = (sy + ey) * 0.5
+				elseif sy >= ey then
+					mid_y = math.max(sy, ey) + detour
+				else
+					mid_y = math.min(sy, ey) - detour
+				end
+				push_raw(x1, sy)
+				push_raw(x1, mid_y)
+				push_raw(x2, mid_y)
+				push_raw(x2, ey)
+			end
+
+		elseif asy ~= 0.0 and aey ~= 0.0 then
+			-- Оба пина вертикальные
+			if asy == aey then
+				-- Смотрят в одну сторону: чистая П-образная скоба сверху или снизу
+				local outer_y = (asy > 0.0) and math.max(y1, y2) or math.min(y1, y2)
+				push_raw(sx, outer_y)
+				push_raw(ex, outer_y)
+			elseif (y2 - y1) * asy >= 0.0 then
+				-- Смотрят навстречу друг другу: аккуратный Z-изгиб по центру
+				local mid_y = (y1 + y2) * 0.5
+				push_raw(sx, mid_y)
+				push_raw(ex, mid_y)
+			else
+				-- Обход корпусов деталей сбоку
+				local mid_x
+				if math.abs(ex - sx) >= body_clear * 2.0 then
+					mid_x = (sx + ex) * 0.5
+				elseif sx >= ex then
+					mid_x = math.max(sx, ex) + detour
+				else
+					mid_x = math.min(sx, ex) - detour
+				end
+				push_raw(sx, y1)
+				push_raw(mid_x, y1)
+				push_raw(mid_x, y2)
+				push_raw(ex, y2)
+			end
+
+		elseif asx ~= 0.0 then
+			-- Старт горизонтальный, финиш вертикальный
+			if (ex - sx) * asx >= stub * 0.5 and (sy - ey) * aey >= stub * 0.5 then
+				-- Чистый Г-образный прямой угол (1 изгиб)
+				push_raw(ex, sy)
+			elseif (ex - x1) * asx >= 0.0 or math.abs(y2 - sy) >= body_clear then
+				-- Выход от обоих контактов и обход без пересечения корпусов
+				push_raw(x1, sy)
+				push_raw(x1, y2)
+				push_raw(ex, y2)
+			else
+				-- Цель позади старта на той же высоте: обходим корпус сверху или снизу
+				local detour_y = (aey > 0.0) and math.max(sy + detour, y2) or math.min(sy - detour, y2)
+				push_raw(x1, sy)
+				push_raw(x1, detour_y)
+				push_raw(ex, detour_y)
+			end
+
+		else
+			-- Старт вертикальный, финиш горизонтальный
+			if (ey - sy) * asy >= stub * 0.5 and (sx - ex) * aex >= stub * 0.5 then
+				-- Чистый Г-образный прямой угол (1 изгиб)
+				push_raw(sx, ey)
+			elseif (ey - y1) * asy >= 0.0 or math.abs(x2 - sx) >= body_clear then
+				-- Выход от обоих контактов и обход без пересечения корпусов
+				push_raw(sx, y1)
+				push_raw(x2, y1)
+				push_raw(x2, ey)
+			else
+				-- Цель позади старта на той же вертикали: обходим корпус справа или слева
+				local detour_x = (aex > 0.0) and math.max(sx + detour, x2) or math.min(sx - detour, x2)
+				push_raw(sx, y1)
+				push_raw(detour_x, y1)
+				push_raw(detour_x, ey)
+			end
+		end
+
+		push_raw(ex, ey)
+	else
+		-- Предпросмотр тянущегося провода к курсору мыши
+		if asx ~= 0.0 then
+			if (ex - sx) * asx >= 0.0 then
+				push_raw(ex, sy)
+			else
+				push_raw(x1, sy)
+				push_raw(x1, ey)
+			end
+		else
+			if (ey - sy) * asy >= 0.0 then
+				push_raw(sx, ey)
+			else
+				push_raw(sx, y1)
+				push_raw(ex, y1)
+			end
+		end
+		push_raw(ex, ey)
+	end
+
+	-- Удаляем совпадающие и коллинеарные промежуточные точки для идеальных углов
+	local c = 0
+	for i = 1, n do
+		local px = raw_ox[i]
+		local py = raw_oy[i]
+		if c == 0 or math.abs(px - clean_ox[c]) > 0.01 or math.abs(py - clean_oy[c]) > 0.01 then
+			if c >= 2 then
+				local dx1 = clean_ox[c] - clean_ox[c - 1]
+				local dy1 = clean_oy[c] - clean_oy[c - 1]
+				local dx2 = px - clean_ox[c]
+				local dy2 = py - clean_oy[c]
+				local cross = dx1 * dy2 - dy1 * dx2
+				local dot = dx1 * dx2 + dy1 * dy2
+				if math.abs(cross) < 0.01 and dot >= 0.0 then
+					clean_ox[c] = px
+					clean_oy[c] = py
+				else
+					c = c + 1
+					clean_ox[c] = px
+					clean_oy[c] = py
+				end
+			else
+				c = c + 1
+				clean_ox[c] = px
+				clean_oy[c] = py
+			end
 		end
 	end
 
-	-- Третья контрольная точка (вход в целевой пин или свободный конец под курсором)
-	local p2
-	if end_dir then
-		p2 = p3 + end_dir * base_len
+	return c
+end
+
+-- Нахождение середины ортогональной ломаной (по длине) для размещения подписи провода
+local function get_ortho_midpoint(pt_count)
+	if pt_count < 2 then
+		return clean_ox[1] or 0.0, clean_oy[1] or 0.0
+	end
+	local total_len = 0.0
+	for i = 1, pt_count - 1 do
+		local dx = clean_ox[i + 1] - clean_ox[i]
+		local dy = clean_oy[i + 1] - clean_oy[i]
+		total_len = total_len + math.sqrt(dx * dx + dy * dy)
+	end
+	local half = total_len * 0.5
+	local acc = 0.0
+	for i = 1, pt_count - 1 do
+		local dx = clean_ox[i + 1] - clean_ox[i]
+		local dy = clean_oy[i + 1] - clean_oy[i]
+		local seg_len = math.sqrt(dx * dx + dy * dy)
+		if acc + seg_len >= half and seg_len > 0.0001 then
+			local t = (half - acc) / seg_len
+			return clean_ox[i] + dx * t, clean_oy[i] + dy * t
+		end
+		acc = acc + seg_len
+	end
+	return clean_ox[pt_count], clean_oy[pt_count]
+end
+
+-- Скалярный расчет 4 контрольных точек кубической кривой Безье с плавным огибанием корпуса
+local function get_control_points_xy(sx, sy, sdx, sdy, ex, ey, edx, edy, scale)
+	scale = scale or 1.0
+	local delta_x = ex - sx
+	local delta_y = ey - sy
+	local dist = math.sqrt(delta_x * delta_x + delta_y * delta_y)
+	local base_len = math.max(40.0 * scale, dist * 0.35)
+
+	local p0x, p0y = sx, sy
+	local p3x, p3y = ex, ey
+
+	local p1x = p0x + sdx * base_len
+	local p1y = p0y + sdy * base_len
+	local THRESHOLD = 0.7
+
+	if dist > 0.1 then
+		local inv_dist = 1.0 / dist
+		local dir_tx = delta_x * inv_dist
+		local dir_ty = delta_y * inv_dist
+		local dot_start = sdx * dir_tx + sdy * dir_ty
+		if dot_start < THRESHOLD then
+			local cross_z = sdx * dir_ty - sdy * dir_tx
+			local side = (cross_z >= 0) and 1.0 or -1.0
+			local intensity = THRESHOLD - dot_start
+			local bulge = intensity * math.min(base_len, 220.0 * scale) * 0.75
+			p1x = p1x + (-sdy) * (side * bulge)
+			p1y = p1y + sdx * (side * bulge)
+		end
+	end
+
+	local p2x, p2y
+	if edx and edy then
+		p2x = p3x + edx * base_len
+		p2y = p3y + edy * base_len
 		if dist > 0.1 then
-			local rev_delta = start_pos - end_pos
-			local dir_from_target = rev_delta / dist
-			local dot_end = end_dir.x * dir_from_target.x + end_dir.y * dir_from_target.y
+			local inv_dist = 1.0 / dist
+			local dir_fx = -delta_x * inv_dist
+			local dir_fy = -delta_y * inv_dist
+			local dot_end = edx * dir_fx + edy * dir_fy
 			if dot_end < THRESHOLD then
-				local normal = vmath.vector3(-end_dir.y, end_dir.x, 0)
-				local cross_z = end_dir.x * dir_from_target.y - end_dir.y * dir_from_target.x
-				local side = (cross_z >= 0) and 1 or -1
-				local intensity = (THRESHOLD - dot_end)
+				local cross_z = edx * dir_fy - edy * dir_fx
+				local side = (cross_z >= 0) and 1.0 or -1.0
+				local intensity = THRESHOLD - dot_end
 				local bulge = intensity * math.min(base_len, 220.0 * scale) * 0.75
-				p2 = p2 + normal * (side * bulge)
+				p2x = p2x + (-edy) * (side * bulge)
+				p2y = p2y + edx * (side * bulge)
 			end
 		end
 	else
 		if dist > 0.1 then
-			p2 = p3 - (delta / dist) * (base_len * 0.25)
+			local inv_dist = 1.0 / dist
+			p2x = p3x - (delta_x * inv_dist) * (base_len * 0.25)
+			p2y = p3y - (delta_y * inv_dist) * (base_len * 0.25)
 		else
-			p2 = p3
+			p2x, p2y = p3x, p3y
 		end
 	end
 
-	return p0, p1, p2, p3
+	return p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y
 end
 
--- Вычисление точки на кубической кривой Безье при параметре от нуля до единицы
-function M.evaluate_point(p0, p1, p2, p3, t)
+-- Скалярное вычисление точки на кубической кривой Безье при параметре t от 0 до 1
+local function evaluate_point_xy(p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y, t)
 	local u = 1.0 - t
 	local tt = t * t
 	local uu = u * u
 	local uuu = uu * u
 	local ttt = tt * t
-
-	local point = uuu * p0
-	point = point + (3 * uu * t) * p1
-	point = point + (3 * u * tt) * p2
-	point = point + ttt * p3
-	return point
+	local c1 = 3.0 * uu * t
+	local c2 = 3.0 * u * tt
+	return uuu * p0x + c1 * p1x + c2 * p2x + ttt * p3x,
+	uuu * p0y + c1 * p1y + c2 * p2y + ttt * p3y
 end
 
--- Запись одной вершины в потоки буфера меша
-local function write_vertex(pos_stream, col_stream, v_idx, pt, z, color)
+-- Запись одной вершины в потоки буфера меша без создания промежуточных векторов
+local function write_vertex_xy(pos_stream, col_stream, v_idx, x, y, z, cr, cg, cb, ca)
 	local pi = (v_idx - 1) * 3
-	pos_stream[pi + 1] = pt.x
-	pos_stream[pi + 2] = pt.y
+	pos_stream[pi + 1] = x
+	pos_stream[pi + 2] = y
 	pos_stream[pi + 3] = z
 
 	local ci = (v_idx - 1) * 4
-	col_stream[ci + 1] = color.x
-	col_stream[ci + 2] = color.y
-	col_stream[ci + 3] = color.z
-	col_stream[ci + 4] = color.w
+	col_stream[ci + 1] = cr
+	col_stream[ci + 2] = cg
+	col_stream[ci + 3] = cb
+	col_stream[ci + 4] = ca
 end
 
--- Построение ленты из треугольников вдоль сплайна Безье со сшиванием углов
-local function append_wire_ribbon(pos_stream, col_stream, start_v_idx, start_pos, start_dir, end_pos, end_dir, color, scale, z_layer)
-	local p0, p1, p2, p3 = M.get_control_points(start_pos, start_dir, end_pos, end_dir, scale)
-	local half_thick = math.max(2.0, (M.THICKNESS * scale) * 0.5)
+-- Построение ортогональной ленты (90° с идеальными углами без наложений) для режима ГОСТ
+local function append_ortho_ribbon(pos_stream, col_stream, start_v_idx, sx, sy, sdx, sdy, ex, ey, edx, edy, color, scale, z_layer)
+	local pt_count = build_ortho_polyline(sx, sy, sdx, sdy, ex, ey, edx, edy, scale)
+	local seg_count = math.min(pt_count - 1, ORTHO_MAX_SEGS)
+	local half_thick = math.max(1.5, (M.GOST_THICKNESS * (scale or 1.0)) * 0.5)
+	local cr, cg, cb, ca = color.x, color.y, color.z, color.w
 
-	-- Вычисляем опорные точки кривой
-	local pts = {}
-	for i = 0, M.SEGMENTS do
-		local t = i / M.SEGMENTS
-		pts[i] = M.evaluate_point(p0, p1, p2, p3, t)
-	end
-
-	-- Вычисляем нормализованные векторы направлений каждого сегмента
-	local seg_dirs = {}
-	for i = 0, M.SEGMENTS - 1 do
-		local diff = pts[i + 1] - pts[i]
-		local len = vmath.length(diff)
-		if len > 0.0001 then
-			seg_dirs[i] = diff / len
-		else
-			seg_dirs[i] = start_dir
-		end
-	end
-
-	-- Строим левый и правый края ленты
-	local left_pts = {}
-	local right_pts = {}
-	for i = 0, M.SEGMENTS do
-		local pt = pts[i]
-		local normal
-		if i == 0 then
-			-- В начале перпендикуляр строго к направлению выхода пина
-			normal = vmath.vector3(-start_dir.y, start_dir.x, 0)
-		elseif i == M.SEGMENTS then
-			-- В конце перпендикуляр к направлению входа в целевой пин
-			local end_fwd = end_dir and vmath.vector3(-end_dir.x, -end_dir.y, 0) or seg_dirs[M.SEGMENTS - 1]
-			normal = vmath.vector3(-end_fwd.y, end_fwd.x, 0)
-		else
-			-- На стыках сегментов усредняем касательную без разрывов
-			local d_prev = seg_dirs[i - 1]
-			local d_next = seg_dirs[i]
-			local avg_dir = d_prev + d_next
-			local avg_len = vmath.length(avg_dir)
-			if avg_len > 0.0001 then
-				avg_dir = avg_dir / avg_len
-			else
-				avg_dir = d_next
-			end
-			normal = vmath.vector3(-avg_dir.y, avg_dir.x, 0)
-		end
-
-		left_pts[i] = pt + normal * half_thick
-		right_pts[i] = pt - normal * half_thick
-	end
-
-	-- Заполняем треугольники между соседними сечениями
 	local v = start_v_idx
-	for i = 0, M.SEGMENTS - 1 do
-		local l0 = left_pts[i]
-		local r0 = right_pts[i]
-		local l1 = left_pts[i + 1]
-		local r1 = right_pts[i + 1]
+	if seg_count >= 1 then
+		for i = 1, seg_count do
+			local dx = clean_ox[i + 1] - clean_ox[i]
+			local dy = clean_oy[i + 1] - clean_oy[i]
+			local len = math.sqrt(dx * dx + dy * dy)
+			if len > 0.0001 then
+				seg_dx[i] = dx / len
+				seg_dy[i] = dy / len
+			else
+				seg_dx[i] = 1.0
+				seg_dy[i] = 0.0
+			end
+		end
 
-		write_vertex(pos_stream, col_stream, v,     l0, z_layer, color)
-		write_vertex(pos_stream, col_stream, v + 1, r0, z_layer, color)
-		write_vertex(pos_stream, col_stream, v + 2, l1, z_layer, color)
+		for i = 1, seg_count + 1 do
+			local ox, oy
+			if i == 1 then
+				ox = -seg_dy[1] * half_thick
+				oy = seg_dx[1] * half_thick
+			elseif i == seg_count + 1 then
+				ox = -seg_dy[seg_count] * half_thick
+				oy = seg_dx[seg_count] * half_thick
+			else
+				local n1x, n1y = -seg_dy[i - 1], seg_dx[i - 1]
+				local n2x, n2y = -seg_dy[i], seg_dx[i]
+				local dot = seg_dx[i - 1] * seg_dx[i] + seg_dy[i - 1] * seg_dy[i]
+				if math.abs(dot) < 0.01 then
+					ox = (n1x + n2x) * half_thick
+					oy = (n1y + n2y) * half_thick
+				else
+					ox = n2x * half_thick
+					oy = n2y * half_thick
+				end
+			end
 
-		write_vertex(pos_stream, col_stream, v + 3, r0, z_layer, color)
-		write_vertex(pos_stream, col_stream, v + 4, r1, z_layer, color)
-		write_vertex(pos_stream, col_stream, v + 5, l1, z_layer, color)
+			local px = clean_ox[i]
+			local py = clean_oy[i]
+			left_x[i] = px + ox
+			left_y[i] = py + oy
+			right_x[i] = px - ox
+			right_y[i] = py - oy
+		end
 
-		write_vertex(pos_stream, col_stream, v + 6,  l0, z_layer, color)
-		write_vertex(pos_stream, col_stream, v + 7,  l1, z_layer, color)
-		write_vertex(pos_stream, col_stream, v + 8,  r0, z_layer, color)
+		for i = 1, seg_count do
+			local l0x, l0y = left_x[i], left_y[i]
+			local r0x, r0y = right_x[i], right_y[i]
+			local l1x, l1y = left_x[i + 1], left_y[i + 1]
+			local r1x, r1y = right_x[i + 1], right_y[i + 1]
 
-		write_vertex(pos_stream, col_stream, v + 9,  r0, z_layer, color)
-		write_vertex(pos_stream, col_stream, v + 10, l1, z_layer, color)
-		write_vertex(pos_stream, col_stream, v + 11, r1, z_layer, color)
+			write_vertex_xy(pos_stream, col_stream, v,     r0x, r0y, z_layer, cr, cg, cb, ca)
+			write_vertex_xy(pos_stream, col_stream, v + 1, r1x, r1y, z_layer, cr, cg, cb, ca)
+			write_vertex_xy(pos_stream, col_stream, v + 2, l1x, l1y, z_layer, cr, cg, cb, ca)
 
-		v = v + 12
+			write_vertex_xy(pos_stream, col_stream, v + 3, r0x, r0y, z_layer, cr, cg, cb, ca)
+			write_vertex_xy(pos_stream, col_stream, v + 4, l1x, l1y, z_layer, cr, cg, cb, ca)
+			write_vertex_xy(pos_stream, col_stream, v + 5, l0x, l0y, z_layer, cr, cg, cb, ca)
+
+			v = v + 6
+		end
+	end
+
+	local end_v = start_v_idx + ORTHO_MAX_SEGS * 6
+	while v < end_v do
+		write_vertex_xy(pos_stream, col_stream, v, 0.0, 0.0, z_layer, 0.0, 0.0, 0.0, 0.0)
+		v = v + 1
+	end
+
+	return end_v
+end
+
+-- Построение ленты из треугольников (6 вершин на сегмент, CCW) вдоль сплайна Безье
+local function append_wire_ribbon(pos_stream, col_stream, start_v_idx, sx, sy, sdx, sdy, ex, ey, edx, edy, color, scale, z_layer)
+	local p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y = get_control_points_xy(sx, sy, sdx, sdy, ex, ey, edx, edy, scale)
+	local half_thick = math.max(2.0, (M.THICKNESS * (scale or 1.0)) * 0.5)
+	local segs = M.SEGMENTS
+	local inv_segs = 1.0 / segs
+
+	for i = 0, segs do
+		local t = i * inv_segs
+		pts_x[i], pts_y[i] = evaluate_point_xy(p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y, t)
+	end
+
+	for i = 0, segs - 1 do
+		local dx = pts_x[i + 1] - pts_x[i]
+		local dy = pts_y[i + 1] - pts_y[i]
+		local len = math.sqrt(dx * dx + dy * dy)
+		if len > 0.0001 then
+			local inv_len = 1.0 / len
+			seg_dx[i] = dx * inv_len
+			seg_dy[i] = dy * inv_len
+		else
+			seg_dx[i] = sdx
+			seg_dy[i] = sdy
+		end
+	end
+
+	for i = 0, segs do
+		local nx, ny
+		if i == 0 then
+			nx = -sdy
+			ny = sdx
+		elseif i == segs then
+			local efx = edx and (-edx) or seg_dx[segs - 1]
+			local efy = edy and (-edy) or seg_dy[segs - 1]
+			nx = -efy
+			ny = efx
+		else
+			local adx = seg_dx[i - 1] + seg_dx[i]
+			local ady = seg_dy[i - 1] + seg_dy[i]
+			local alen = math.sqrt(adx * adx + ady * ady)
+			if alen > 0.0001 then
+				local inv_a = 1.0 / alen
+				adx = adx * inv_a
+				ady = ady * inv_a
+			else
+				adx = seg_dx[i]
+				ady = seg_dy[i]
+			end
+			nx = -ady
+			ny = adx
+		end
+
+		local px = pts_x[i]
+		local py = pts_y[i]
+		left_x[i] = px + nx * half_thick
+		left_y[i] = py + ny * half_thick
+		right_x[i] = px - nx * half_thick
+		right_y[i] = py - ny * half_thick
+	end
+
+	local cr, cg, cb, ca = color.x, color.y, color.z, color.w
+	local v = start_v_idx
+	for i = 0, segs - 1 do
+		local l0x, l0y = left_x[i], left_y[i]
+		local r0x, r0y = right_x[i], right_y[i]
+		local l1x, l1y = left_x[i + 1], left_y[i + 1]
+		local r1x, r1y = right_x[i + 1], right_y[i + 1]
+
+		write_vertex_xy(pos_stream, col_stream, v,     r0x, r0y, z_layer, cr, cg, cb, ca)
+		write_vertex_xy(pos_stream, col_stream, v + 1, r1x, r1y, z_layer, cr, cg, cb, ca)
+		write_vertex_xy(pos_stream, col_stream, v + 2, l1x, l1y, z_layer, cr, cg, cb, ca)
+
+		write_vertex_xy(pos_stream, col_stream, v + 3, r0x, r0y, z_layer, cr, cg, cb, ca)
+		write_vertex_xy(pos_stream, col_stream, v + 4, l1x, l1y, z_layer, cr, cg, cb, ca)
+		write_vertex_xy(pos_stream, col_stream, v + 5, l0x, l0y, z_layer, cr, cg, cb, ca)
+
+		v = v + 6
 	end
 
 	return v
 end
 
--- Отрисовка всех проводов, предпросмотра и отладочной информации на проводах
-function M.render_all(wire_color, caller_id)
-	local caller_key = caller_id and get_id_key(caller_id) or M.master_key
-	local is_master_call = (caller_key == M.master_key)
+-- Централизованная отрисовка всех проводов (вызывается ровно 1 раз за кадр из board.script)
+function M.render_all()
+	local is_gost = (M.view_mode == "gost")
+	local theme = M.THEME_COLORS[M.theme_mode] or M.THEME_COLORS.dark
+	local wire_color = is_gost and theme.gost_wire or theme.wire
+	local preview_color_default = is_gost and theme.gost_preview or theme.preview
 
-	local valid_connections = {}
-	for idx, conn in ipairs(M.connections) do
+	local valid_count = 0
+	for idx = 1, #M.connections do
+		local conn = M.connections[idx]
 		local from_comp = M.pins[conn.from_key]
 		local to_comp = M.pins[conn.to_key]
 		if from_comp and to_comp then
+			valid_count = valid_count + 1
+			local fp = from_comp[conn.from_pin]
+			local tp = to_comp[conn.to_pin]
 			local avg_scale = ((from_comp.scale or 1.0) + (to_comp.scale or 1.0)) * 0.5
-			table.insert(valid_connections, {
-				wire_idx = idx,
-				from_key = conn.from_key,
-				from_pin = conn.from_pin,
-				to_key = conn.to_key,
-				to_pin = conn.to_pin,
-				start_pos = from_comp[conn.from_pin].pos,
-				start_dir = from_comp[conn.from_pin].dir,
-				end_pos = to_comp[conn.to_pin].pos,
-				end_dir = to_comp[conn.to_pin].dir,
-				scale = avg_scale
-			})
-		end
-	end
 
-	-- Вывод отладочного текста посередине каждого провода ровно один раз за кадр
-	if is_master_call then
-		for _, wc in ipairs(valid_connections) do
-			local p0, p1, p2, p3 = M.get_control_points(wc.start_pos, wc.start_dir, wc.end_pos, wc.end_dir, wc.scale)
-			local mid_pt = M.evaluate_point(p0, p1, p2, p3, 0.5)
-			local pin_key = get_pin_key(wc.from_key, wc.from_pin)
+			local mid_lx, mid_ly
+			if is_gost then
+				local cnt = build_ortho_polyline(fp.x, fp.y, fp.dx, fp.dy, tp.x, tp.y, tp.dx, tp.dy, avg_scale)
+				mid_lx, mid_ly = get_ortho_midpoint(cnt)
+			else
+				local p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y = get_control_points_xy(
+					fp.x, fp.y, fp.dx, fp.dy, tp.x, tp.y, tp.dx, tp.dy, avg_scale
+				)
+				mid_lx, mid_ly = evaluate_point_xy(p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y, 0.5)
+			end
+			local mid_wx, mid_wy = M.local_to_world(mid_lx, mid_ly)
+
+			local pin_key = get_pin_key(conn.from_key, conn.from_pin)
 			local node_id = M.circuit_results.pin_nodes[pin_key]
-
 			local wire_info
 			if M.circuit_results.is_solved and node_id ~= nil and M.circuit_results.potentials[node_id] ~= nil then
-				local phi = M.circuit_results.potentials[node_id]
-				wire_info = string.format("W#%d [Node %d] Phi=%.2fV", wc.wire_idx, node_id, phi)
+				wire_info = string.format("W#%d [Node %d] Phi=%.2fV", idx, node_id, M.circuit_results.potentials[node_id])
 			else
-				wire_info = string.format("W#%d [Node %s] (Open)", wc.wire_idx, tostring(node_id or "?"))
+				wire_info = string.format("W#%d [Node %s] (Open)", idx, tostring(node_id or "?"))
 			end
 
-			M.draw_debug_text(wire_info, mid_pt.x - 45, mid_pt.y + 10)
+			M.draw_debug_text(wire_info, mid_wx - 45, mid_wy + 10)
 		end
 	end
 
-	local active_previews = {}
-	for _, prev in pairs(M.previews) do
-		table.insert(active_previews, prev)
+	if not M.mesh_dirty then
+		return
+	end
+	M.mesh_dirty = false
+
+	local preview_count = 0
+	for _ in pairs(M.previews) do
+		preview_count = preview_count + 1
 	end
 
-	local total_wires = #valid_connections + #active_previews
+	local total_wires = valid_count + preview_count
 	if total_wires == 0 then
-		if M.mesh_id then
+		if M.mesh_id and M.mesh_enabled then
 			msg.post(M.mesh_id, "disable")
+			M.mesh_enabled = false
 		end
 		return
 	end
 
 	if not M.mesh_id then
-		M.mesh_id = factory.create("/wire_manager#factory", vmath.vector3(0, 0, 0), vmath.quat(), {}, vmath.vector3(1, 1, 1))
+		M.mesh_id = factory.create("/wire_manager#factory", ZERO_VEC, IDENTITY_QUAT, {}, ONE_VEC)
 		msg.post(M.mesh_id, "set_parent", { parent_id = hash("/board"), keep_world_transform = 0 })
+		local mesh_url = msg.url(nil, M.mesh_id, "mesh")
+		M.mesh_res = go.get(mesh_url, "vertices")
+		M.mesh_enabled = true
+	elseif not M.mesh_enabled then
+		msg.post(M.mesh_id, "enable")
+		M.mesh_enabled = true
 	end
 
-	msg.post(M.mesh_id, "enable")
-	go.set_position(vmath.vector3(0, 0, 0), M.mesh_id)
-	go.set_scale(vmath.vector3(1, 1, 1), M.mesh_id)
-
-	local needed_vertices = total_wires * M.SEGMENTS * 12
+	local segs_per_wire = is_gost and ORTHO_MAX_SEGS or M.SEGMENTS
+	local needed_vertices = total_wires * segs_per_wire * 6
 	if not M.buf or M.buf_vertex_count ~= needed_vertices then
 		M.buf = buffer.create(needed_vertices, {
 			{ name = hash("position"), type = buffer.VALUE_TYPE_FLOAT32, count = 3 },
@@ -850,19 +1176,27 @@ function M.render_all(wire_color, caller_id)
 	local pos_stream = buffer.get_stream(M.buf, hash("position"))
 	local col_stream = buffer.get_stream(M.buf, hash("color"))
 
+	local ribbon_fn = is_gost and append_ortho_ribbon or append_wire_ribbon
 	local v_idx = 1
-	for _, wc in ipairs(valid_connections) do
-		v_idx = append_wire_ribbon(pos_stream, col_stream, v_idx, wc.start_pos, wc.start_dir, wc.end_pos, wc.end_dir, wire_color, wc.scale, 0.02)
-	end
-	for _, prev in ipairs(active_previews) do
-		v_idx = append_wire_ribbon(pos_stream, col_stream, v_idx, prev.start_pos, prev.start_dir, prev.end_pos, prev.end_dir, prev.color, prev.scale, 0.03)
+
+	for idx = 1, #M.connections do
+		local conn = M.connections[idx]
+		local from_comp = M.pins[conn.from_key]
+		local to_comp = M.pins[conn.to_key]
+		if from_comp and to_comp then
+			local fp = from_comp[conn.from_pin]
+			local tp = to_comp[conn.to_pin]
+			local avg_scale = ((from_comp.scale or 1.0) + (to_comp.scale or 1.0)) * 0.5
+			v_idx = ribbon_fn(pos_stream, col_stream, v_idx, fp.x, fp.y, fp.dx, fp.dy, tp.x, tp.y, tp.dx, tp.dy, wire_color, avg_scale, 0.02)
+		end
 	end
 
-	-- Передаем обновленный буфер в ресурс меша
-	local mesh_url = msg.url(nil, M.mesh_id, "mesh")
-	local res = go.get(mesh_url, "vertices")
-	---@cast res hash
-	resource.set_buffer(res, M.buf)
+	for _, prev in pairs(M.previews) do
+		local p_col = prev.color or preview_color_default
+		v_idx = ribbon_fn(pos_stream, col_stream, v_idx, prev.sx, prev.sy, prev.sdx, prev.sdy, prev.ex, prev.ey, prev.edx, prev.edy, p_col, prev.scale, 0.03)
+	end
+
+	resource.set_buffer(M.mesh_res, M.buf)
 end
 
 return M

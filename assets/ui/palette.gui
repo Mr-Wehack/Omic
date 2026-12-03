@@ -13,7 +13,7 @@ nodes {
     y: 624.0
   }
   size {
-    x: 210.0
+    x: 238.0
     y: 310.0
   }
   type: TYPE_BOX
@@ -23,7 +23,7 @@ nodes {
 }
 nodes {
   size {
-    x: 210.0
+    x: 238.0
     y: 34.0
   }
   color {
@@ -43,7 +43,7 @@ nodes {
     y: -17.0
   }
   size {
-    x: 100.0
+    x: 76.0
     y: 24.0
   }
   color {
@@ -61,7 +61,79 @@ nodes {
 }
 nodes {
   position {
+    x: 94.0
+    y: -5.0
+  }
+  size {
+    x: 24.0
+    y: 24.0
+  }
+  color {
+    x: 0.22
+    y: 0.27
+    z: 0.35
+  }
+  type: TYPE_BOX
+  id: "btn_view"
+  pivot: PIVOT_NW
+  parent: "header_bg"
+  inherit_alpha: true
+}
+nodes {
+  position {
+    x: 12.0
+    y: -12.0
+  }
+  size {
+    x: 24.0
+    y: 24.0
+  }
+  type: TYPE_TEXT
+  text: "R"
+  font: "default"
+  id: "btn_view_text"
+  parent: "btn_view"
+  inherit_alpha: true
+}
+nodes {
+  position {
     x: 122.0
+    y: -5.0
+  }
+  size {
+    x: 24.0
+    y: 24.0
+  }
+  color {
+    x: 0.22
+    y: 0.27
+    z: 0.35
+  }
+  type: TYPE_BOX
+  id: "btn_theme"
+  pivot: PIVOT_NW
+  parent: "header_bg"
+  inherit_alpha: true
+}
+nodes {
+  position {
+    x: 12.0
+    y: -12.0
+  }
+  size {
+    x: 24.0
+    y: 24.0
+  }
+  type: TYPE_TEXT
+  text: "D"
+  font: "default"
+  id: "btn_theme_text"
+  parent: "btn_theme"
+  inherit_alpha: true
+}
+nodes {
+  position {
+    x: 150.0
     y: -5.0
   }
   size {
@@ -97,7 +169,7 @@ nodes {
 }
 nodes {
   position {
-    x: 150.0
+    x: 178.0
     y: -5.0
   }
   size {
@@ -133,7 +205,7 @@ nodes {
 }
 nodes {
   position {
-    x: 178.0
+    x: 206.0
     y: -5.0
   }
   size {
@@ -172,7 +244,7 @@ nodes {
     y: -34.0
   }
   size {
-    x: 210.0
+    x: 238.0
     y: 276.0
   }
   color {
@@ -192,7 +264,7 @@ nodes {
     y: -12.0
   }
   size {
-    x: 190.0
+    x: 218.0
     y: 74.0
   }
   color {
@@ -208,12 +280,12 @@ nodes {
 }
 nodes {
   position {
-    x: 46.0
+    x: 52.0
     y: -37.0
   }
   size {
-    x: 72.0
-    y: 31.0
+    x: 78.0
+    y: 34.0
   }
   type: TYPE_BOX
   texture: "components/resistor_real_dark"
@@ -224,11 +296,11 @@ nodes {
 }
 nodes {
   position {
-    x: 92.0
+    x: 104.0
     y: -37.0
   }
   size {
-    x: 90.0
+    x: 100.0
     y: 44.0
   }
   color {
@@ -250,7 +322,7 @@ nodes {
     y: -96.0
   }
   size {
-    x: 190.0
+    x: 218.0
     y: 74.0
   }
   color {
@@ -266,12 +338,12 @@ nodes {
 }
 nodes {
   position {
-    x: 46.0
+    x: 52.0
     y: -37.0
   }
   size {
-    x: 72.0
-    y: 31.0
+    x: 78.0
+    y: 34.0
   }
   type: TYPE_BOX
   texture: "components/direct_voltage_source_real_dark"
@@ -282,11 +354,11 @@ nodes {
 }
 nodes {
   position {
-    x: 92.0
+    x: 104.0
     y: -37.0
   }
   size {
-    x: 90.0
+    x: 100.0
     y: 44.0
   }
   color {
@@ -308,7 +380,7 @@ nodes {
     y: -180.0
   }
   size {
-    x: 190.0
+    x: 218.0
     y: 74.0
   }
   color {
@@ -324,12 +396,12 @@ nodes {
 }
 nodes {
   position {
-    x: 46.0
+    x: 52.0
     y: -37.0
   }
   size {
-    x: 72.0
-    y: 31.0
+    x: 78.0
+    y: 34.0
   }
   type: TYPE_BOX
   texture: "components/direct_current_source_real_dark"
@@ -340,11 +412,11 @@ nodes {
 }
 nodes {
   position {
-    x: 92.0
+    x: 104.0
     y: -37.0
   }
   size {
-    x: 90.0
+    x: 100.0
     y: 44.0
   }
   color {
@@ -362,7 +434,7 @@ nodes {
 }
 nodes {
   position {
-    x: 210.0
+    x: 238.0
     y: -276.0
   }
   size {

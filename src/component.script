@@ -11,6 +11,16 @@ go.property("rotation_step", 15)           -- Шаг поворота колес
 go.property("scale", 1.0)                  -- Собственный масштаб детали
 
 local BASE_PIN_RADIUS = 25.0
+local PROJ_W = sys.get_config_int("display.width", 960)
+local PROJ_H = sys.get_config_int("display.height", 640)
+
+-- Кэшированные цвета и векторы для отладочных линий без лишних аллокаций
+local COL_PIN1 = vmath.vector4(1, 0, 0, 1)
+local COL_PIN2 = vmath.vector4(0, 0, 1, 1)
+local line_start = vmath.vector3(0, 0, 0.2)
+local line_end = vmath.vector3(0, 0, 0.2)
+local line_msg = { start_point = line_start, end_point = line_end, color = COL_PIN1 }
+local temp_pos = vmath.vector3(0, 0, 0)
 
 -- Определение строкового префикса типа детали для анимаций и отладки
 local function get_type_key(comp_type)
@@ -32,52 +42,55 @@ local function has_band_components()
 	return ok
 end
 
--- Вычисление мировых координат левого и правого пинов и векторов их направлений
-local function get_pin_positions(self)
-	local pos = go.get_world_position()
-	local size = go.get("#sprite", "size")
-	local scale = go.get_world_scale()
-	local half_w = (size.x * scale.x) * 0.5
+-- Вычисление координат пинов и направлений в локальном пространстве стола (/board)
+local function get_pin_positions_local(self)
+	local pos = go.get_position()
+	local half_w = (self.sprite_w * self.scale) * 0.5
 
 	local rad = math.rad(self.angle_deg)
 	local cos_a = math.cos(rad)
 	local sin_a = math.sin(rad)
 
 	-- Направления наружу от торцов детали (пин 1 — левый / минус, пин 2 — правый / плюс)
-	local dir1 = vmath.vector3(-cos_a, -sin_a, 0)
-	local dir2 = vmath.vector3(cos_a, sin_a, 0)
+	local d1x, d1y = -cos_a, -sin_a
+	local d2x, d2y = cos_a, sin_a
 
-	local p1 = pos + dir1 * half_w
-	local p2 = pos + dir2 * half_w
+	local p1x = pos.x + d1x * half_w
+	local p1y = pos.y + d1y * half_w
+	local p2x = pos.x + d2x * half_w
+	local p2y = pos.y + d2y * half_w
 
-	return p1, p2, dir1, dir2
+	return p1x, p1y, d1x, d1y, p2x, p2y, d2x, d2y
 end
 
--- Проверка попадания курсора мыши в зону пина
-local function get_hovered_pin(self, mouse_world_x, mouse_world_y)
-	local scale = go.get_world_scale()
-	local p1, p2 = get_pin_positions(self)
-	local hit_radius = math.max(15.0, BASE_PIN_RADIUS * scale.x)
-	local mouse_pos = vmath.vector3(mouse_world_x, mouse_world_y, 0)
+-- Проверка попадания курсора мыши в зону пина (в локальных координатах стола)
+local function get_hovered_pin(self, mouse_lx, mouse_ly)
+	local p1x, p1y, _, _, p2x, p2y = get_pin_positions_local(self)
+	local hit_r = math.max(15.0 / wire.board_scale, BASE_PIN_RADIUS * self.scale)
+	local hit_r_sq = hit_r * hit_r
 
-	if vmath.length(vmath.vector3(p1.x, p1.y, 0) - mouse_pos) <= hit_radius then
+	local dx1 = p1x - mouse_lx
+	local dy1 = p1y - mouse_ly
+	if (dx1 * dx1 + dy1 * dy1) <= hit_r_sq then
 		return 1
-	elseif vmath.length(vmath.vector3(p2.x, p2.y, 0) - mouse_pos) <= hit_radius then
+	end
+
+	local dx2 = p2x - mouse_lx
+	local dy2 = p2y - mouse_ly
+	if (dx2 * dx2 + dy2 * dy2) <= hit_r_sq then
 		return 2
 	end
 	return nil
 end
 
--- Проверка попадания курсора мыши в повернутый прямоугольник корпуса детали
-local function is_cursor_over(self, mouse_world_x, mouse_world_y)
-	local pos = go.get_world_position()
-	local size = go.get("#sprite", "size")
-	local scale = go.get_world_scale()
-	local half_w = (size.x * scale.x) * 0.5
-	local half_h = (size.y * scale.y) * 0.5
+-- Проверка попадания курсора мыши в повернутый прямоугольник корпуса детали (в локальных координатах стола)
+local function is_cursor_over(self, mouse_lx, mouse_ly)
+	local pos = go.get_position()
+	local half_w = (self.sprite_w * self.scale) * 0.5
+	local half_h = (self.sprite_h * self.scale) * 0.5
 
-	local dx = mouse_world_x - pos.x
-	local dy = mouse_world_y - pos.y
+	local dx = mouse_lx - pos.x
+	local dy = mouse_ly - pos.y
 
 	local rad = math.rad(-self.angle_deg)
 	local cos_a = math.cos(rad)
@@ -103,6 +116,11 @@ local function update_visual(self)
 	local type_str = get_type_key(self.comp_type)
 	sprite.play_flipbook("#sprite", hash(string.format("%s_%s_%s", type_str, self.view_mode, self.theme_mode)))
 
+	-- Обновляем кэшированные размеры спрайта после смены анимации
+	local size = go.get("#sprite", "size")
+	self.sprite_w = size.x
+	self.sprite_h = size.y
+
 	if self.has_bands then
 		local hide_bands = (self.view_mode == "gost" or self.comp_type ~= hash("resistor"))
 		for i = 1, 5 do
@@ -111,12 +129,29 @@ local function update_visual(self)
 	end
 end
 
+-- Быстрая отрисовка отладочного крестика на пине без создания новых таблиц и векторов
+local function draw_pin_cross(wx, wy, r, color)
+	line_msg.color = color
+
+	line_start.x = wx - r
+	line_start.y = wy - r
+	line_end.x = wx + r
+	line_end.y = wy + r
+	msg.post("@render:", "draw_line", line_msg)
+
+	line_start.x = wx - r
+	line_start.y = wy + r
+	line_end.x = wx + r
+	line_end.y = wy - r
+	msg.post("@render:", "draw_line", line_msg)
+end
+
 -- Отрисовка первичной отладочной информации на корпусе детали и над ее пинами
-local function draw_component_debug_info(self, my_id, p1, p2)
-	local pos = go.get_world_position()
+local function draw_component_debug_info(self, my_id, p1_wx, p1_wy, p2_wx, p2_wy)
+	local pos = go.get_position()
+	local wx, wy = wire.local_to_world(pos.x, pos.y)
 	local type_str = get_type_key(self.comp_type)
 
-	-- Первая строка: тип детали и ее номинал
 	local header_str
 	if type_str == "resistor" then
 		header_str = string.format("RES [R=%.1f Ohm]", self.value)
@@ -126,7 +161,6 @@ local function draw_component_debug_info(self, my_id, p1, p2)
 		header_str = string.format("IDC [I=%.1f A]", self.value)
 	end
 
-	-- Вторая строка: рассчитанные напряжение, ток и мощность из решателя
 	local branch = wire.circuit_results.branches[my_id]
 	local state_str
 	if branch then
@@ -135,10 +169,9 @@ local function draw_component_debug_info(self, my_id, p1, p2)
 		state_str = "U=0.00V | I=0.00A [OPEN]"
 	end
 
-	wire.draw_debug_text(header_str, pos.x - 55, pos.y + 52)
-	wire.draw_debug_text(state_str, pos.x - 75, pos.y + 36)
+	wire.draw_debug_text(header_str, wx - 55, wy + 52)
+	wire.draw_debug_text(state_str, wx - 75, wy + 36)
 
-	-- Подписи узлов и полярности (для источников) прямо возле пинов
 	local n1 = wire.get_pin_node(my_id, 1)
 	local n2 = wire.get_pin_node(my_id, 2)
 	local is_source = (type_str ~= "resistor")
@@ -148,31 +181,38 @@ local function draw_component_debug_info(self, my_id, p1, p2)
 	local p1_label = n1 ~= nil and string.format("%s:N%d", p1_prefix, n1) or (p1_prefix .. ":-")
 	local p2_label = n2 ~= nil and string.format("%s:N%d", p2_prefix, n2) or (p2_prefix .. ":-")
 
-	wire.draw_debug_text(p1_label, p1.x - 22, p1.y + 22)
-	wire.draw_debug_text(p2_label, p2.x - 22, p2.y + 22)
+	wire.draw_debug_text(p1_label, p1_wx - 22, p1_wy + 22)
+	wire.draw_debug_text(p2_label, p2_wx - 22, p2_wy + 22)
 end
 
 function init(self)
 	msg.post(".", "acquire_input_focus")
 	msg.post("@render:", "use_fixed_projection", { near = -1, far = 1, zoom = 1 })
 
+	self.my_id = go.get_id()
 	self.is_dragging = false
 	self.ctrl_pressed = false
-	self.drag_offset = vmath.vector3(0, 0, 0)
+	self.drag_offset_x = 0.0
+	self.drag_offset_y = 0.0
 	self.angle_deg = 0
 	self.wiring_pin = nil
-	self.wire_mouse_pos = vmath.vector3(0, 0, 0)
+	self.wire_mouse_lx = 0.0
+	self.wire_mouse_ly = 0.0
 
-	self.view_mode = "real"
-	self.theme_mode = "dark"
+	-- Подхватываем текущую тему и режим отображения при спавне новой детали
+	self.view_mode = wire.view_mode or "real"
+	self.theme_mode = wire.theme_mode or "dark"
 	self.has_bands = has_band_components()
 
 	local pos = go.get_position()
-	go.set_position(vmath.vector3(pos.x, pos.y, 0))
+	temp_pos.x = pos.x
+	temp_pos.y = pos.y
+	temp_pos.z = 0
+	go.set_position(temp_pos)
 	go.set_scale(vmath.vector3(self.scale, self.scale, 1))
 
 	-- Регистрируем электрические параметры детали в реестре топологии
-	wire.register_component_data(go.get_id(), self.comp_type, self.value)
+	wire.register_component_data(self.my_id, self.comp_type, self.value)
 
 	update_visual(self)
 	update_band_colors(self)
@@ -180,69 +220,68 @@ end
 
 function final(self)
 	-- Гарантированная очистка реестров при любом удалении объекта
-	wire.unregister_component(go.get_id())
+	wire.unregister_component(self.my_id)
 end
 
 function on_message(self, message_id, message, sender)
 	if message_id == hash("set_view_mode") then
 		self.view_mode = message.view_mode
+		wire.set_view_mode(self.view_mode)
 	elseif message_id == hash("set_theme_mode") then
 		self.theme_mode = message.theme_mode
+		wire.set_theme_mode(self.theme_mode)
 	elseif message_id == hash("set_resistance") or message_id == hash("set_value") then
 		self.value = message.value or message.resistance or self.value
 		update_band_colors(self)
 		-- Обновляем номинал в системе топологии и сразу пересчитываем схему
-		wire.register_component_data(go.get_id(), self.comp_type, self.value)
+		wire.register_component_data(self.my_id, self.comp_type, self.value)
 		wire.recalculate_circuit()
 	end
 	update_visual(self)
 end
 
 function update(self, dt)
-	local scale = go.get_world_scale()
-	local p1, p2, dir1, dir2 = get_pin_positions(self)
-	local my_id = go.get_id()
+	local p1x, p1y, d1x, d1y, p2x, p2y, d2x, d2y = get_pin_positions_local(self)
+	local my_id = self.my_id
 
-	wire.register_pins(my_id, p1, dir1, p2, dir2, scale.x, self.comp_type, self.value)
+	-- Регистрируем пины в локальных координатах стола (/board)
+	wire.register_pins(my_id, p1x, p1y, d1x, d1y, p2x, p2y, d2x, d2y, self.scale, self.comp_type, self.value)
 
-	-- Выводим отладочную информацию над деталью и ее контактами
-	draw_component_debug_info(self, my_id, p1, p2)
+	-- Мировые координаты пинов для отладочного текста и крестиков
+	local p1_wx, p1_wy = wire.local_to_world(p1x, p1y)
+	local p2_wx, p2_wy = wire.local_to_world(p2x, p2y)
 
-	if self.view_mode ~= "real" then
-		wire.clear_preview(my_id)
-		return
-	end
+	draw_component_debug_info(self, my_id, p1_wx, p1_wy, p2_wx, p2_wy)
 
-	local theme = wire.THEME_COLORS[self.theme_mode] or wire.THEME_COLORS.dark
-	local r = 20 * scale.x
-	local pin1_top = vmath.vector3(p1.x, p1.y, 0.2)
-	local pin2_top = vmath.vector3(p2.x, p2.y, 0.2)
-
-	-- Отладочные крестики на пинах
-	msg.post("@render:", "draw_line", { start_point = pin1_top + vmath.vector3(-r, -r, 0), end_point = pin1_top + vmath.vector3(r, r, 0), color = vmath.vector4(1, 0, 0, 1) })
-	msg.post("@render:", "draw_line", { start_point = pin1_top + vmath.vector3(-r, r, 0), end_point = pin1_top + vmath.vector3(r, -r, 0), color = vmath.vector4(1, 0, 0, 1) })
-	msg.post("@render:", "draw_line", { start_point = pin2_top + vmath.vector3(-r, -r, 0), end_point = pin2_top + vmath.vector3(r, r, 0), color = vmath.vector4(0, 0, 1, 1) })
-	msg.post("@render:", "draw_line", { start_point = pin2_top + vmath.vector3(-r, r, 0), end_point = pin2_top + vmath.vector3(r, -r, 0), color = vmath.vector4(0, 0, 1, 1) })
+	local r = 20.0 * self.scale * wire.board_scale
+	draw_pin_cross(p1_wx, p1_wy, r, COL_PIN1)
+	draw_pin_cross(p2_wx, p2_wy, r, COL_PIN2)
 
 	if self.wiring_pin then
-		local start_pos = (self.wiring_pin == 1) and p1 or p2
-		local start_dir = (self.wiring_pin == 1) and dir1 or dir2
-		local hit_r = math.max(15.0, BASE_PIN_RADIUS * scale.x)
-		local target_id, target_pin = wire.find_closest_pin(self.wire_mouse_pos.x, self.wire_mouse_pos.y, hit_r, my_id, self.wiring_pin)
-
-		local end_pos = self.wire_mouse_pos
-		local end_dir = nil
-		if target_id and wire.pins[target_id] then
-			end_pos = wire.pins[target_id][target_pin].pos
-			end_dir = wire.pins[target_id][target_pin].dir
+		local sx, sy, sdx, sdy
+		if self.wiring_pin == 1 then
+			sx, sy, sdx, sdy = p1x, p1y, d1x, d1y
+		else
+			sx, sy, sdx, sdy = p2x, p2y, d2x, d2y
 		end
 
-		wire.set_preview(my_id, start_pos, start_dir, end_pos, end_dir, theme.preview, scale.x)
+		local hit_r = math.max(15.0 / wire.board_scale, BASE_PIN_RADIUS * self.scale)
+		local target_id, target_pin = wire.find_closest_pin(self.wire_mouse_lx, self.wire_mouse_ly, hit_r, my_id, self.wiring_pin)
+
+		local ex, ey = self.wire_mouse_lx, self.wire_mouse_ly
+		local edx, edy = nil, nil
+		if target_id and wire.pins[target_id] then
+			local tp = wire.pins[target_id][target_pin]
+			ex, ey = tp.x, tp.y
+			edx, edy = tp.dx, tp.dy
+		end
+
+		local theme = wire.THEME_COLORS[self.theme_mode] or wire.THEME_COLORS.dark
+		local prev_col = (self.view_mode == "gost") and theme.gost_preview or theme.preview
+		wire.set_preview(my_id, sx, sy, sdx, sdy, ex, ey, edx, edy, prev_col, self.scale)
 	else
 		wire.clear_preview(my_id)
 	end
-
-	wire.render_all(theme.wire, my_id)
 end
 
 function on_input(self, action_id, action)
@@ -255,44 +294,39 @@ function on_input(self, action_id, action)
 		end
 	end
 
-	local proj_w = sys.get_config_int("display.width", 960)
-	local proj_h = sys.get_config_int("display.height", 640)
 	local win_w, win_h = window.get_size()
-	local offset_x = -(win_w - proj_w) * 0.5
-	local offset_y = -(win_h - proj_h) * 0.5
-	local screen_x = ((action.x or 0) / proj_w) * win_w
-	local screen_y = ((action.y or 0) / proj_h) * win_h
+	local offset_x = -(win_w - PROJ_W) * 0.5
+	local offset_y = -(win_h - PROJ_H) * 0.5
+	local screen_x = ((action.x or 0) / PROJ_W) * win_w
+	local screen_y = ((action.y or 0) / PROJ_H) * win_h
 
 	local mouse_world_x = screen_x + offset_x
 	local mouse_world_y = screen_y + offset_y
-	local mouse_world = vmath.vector3(mouse_world_x, mouse_world_y, 0)
 
-	-- Перевод мировых координат мыши в локальные координаты контейнера стола
-	local board_pos = go.get_position(hash("/board"))
-	local board_scale = go.get_scale(hash("/board")).x
-	local mouse_local_x = (mouse_world_x - board_pos.x) / board_scale
-	local mouse_local_y = (mouse_world_y - board_pos.y) / board_scale
-	local mouse_local = vmath.vector3(mouse_local_x, mouse_local_y, 0)
+	-- Перевод мировых координат мыши в локальные координаты контейнера стола (/board)
+	local mouse_lx = (mouse_world_x - wire.board_x) / wire.board_scale
+	local mouse_ly = (mouse_world_y - wire.board_y) / wire.board_scale
 
-	self.wire_mouse_pos = mouse_world
+	self.wire_mouse_lx = mouse_lx
+	self.wire_mouse_ly = mouse_ly
 
-	local pin_index = get_hovered_pin(self, mouse_world.x, mouse_world.y)
-	local hovered = is_cursor_over(self, mouse_world.x, mouse_world.y)
+	local pin_index = get_hovered_pin(self, mouse_lx, mouse_ly)
+	local hovered = is_cursor_over(self, mouse_lx, mouse_ly)
 
 	-- ПКМ: отмена протягивания, снятие провода с пина или удаление самой детали
 	if action_id == hash("right_click") and action.pressed then
 		if self.wiring_pin then
 			self.wiring_pin = nil
-			wire.clear_preview(go.get_id())
+			wire.clear_preview(self.my_id)
 			return true
 		end
-		if pin_index and self.view_mode == "real" then
-			if wire.disconnect_pin(go.get_id(), pin_index) then
+		if pin_index then
+			if wire.disconnect_pin(self.my_id, pin_index) then
 				return true
 			end
 		end
 		if hovered then
-			wire.unregister_component(go.get_id())
+			wire.unregister_component(self.my_id)
 			go.delete()
 			return true
 		end
@@ -300,34 +334,44 @@ function on_input(self, action_id, action)
 
 	if action_id == hash("click") then
 		if action.pressed then
-			if pin_index and self.view_mode == "real" then
+			if pin_index then
 				self.wiring_pin = pin_index
 			elseif hovered then
 				self.is_dragging = true
 				local pos = go.get_position()
-				self.drag_offset = vmath.vector3(pos.x - mouse_local.x, pos.y - mouse_local.y, 0)
-				go.set_position(vmath.vector3(pos.x, pos.y, 0.1))
+				self.drag_offset_x = pos.x - mouse_lx
+				self.drag_offset_y = pos.y - mouse_ly
+				temp_pos.x = pos.x
+				temp_pos.y = pos.y
+				temp_pos.z = 0.1
+				go.set_position(temp_pos)
 			end
 		elseif action.released then
 			if self.wiring_pin then
-				local hit_r = math.max(15.0, BASE_PIN_RADIUS * go.get_world_scale().x)
-				local target_id, target_pin = wire.find_closest_pin(mouse_world.x, mouse_world.y, hit_r, go.get_id(), self.wiring_pin)
+				local hit_r = math.max(15.0 / wire.board_scale, BASE_PIN_RADIUS * self.scale)
+				local target_id, target_pin = wire.find_closest_pin(mouse_lx, mouse_ly, hit_r, self.my_id, self.wiring_pin)
 				if target_id then
-					wire.connect(go.get_id(), self.wiring_pin, target_id, target_pin)
+					wire.connect(self.my_id, self.wiring_pin, target_id, target_pin)
 				end
 				self.wiring_pin = nil
-				wire.clear_preview(go.get_id())
+				wire.clear_preview(self.my_id)
 			end
 			if self.is_dragging then
 				self.is_dragging = false
 				local pos = go.get_position()
-				go.set_position(vmath.vector3(pos.x, pos.y, 0))
+				temp_pos.x = pos.x
+				temp_pos.y = pos.y
+				temp_pos.z = 0.0
+				go.set_position(temp_pos)
 			end
 		end
 	end
 
 	if self.is_dragging and action.x and action.y then
-		go.set_position(vmath.vector3(mouse_local.x + self.drag_offset.x, mouse_local.y + self.drag_offset.y, 0.1))
+		temp_pos.x = mouse_lx + self.drag_offset_x
+		temp_pos.y = mouse_ly + self.drag_offset_y
+		temp_pos.z = 0.1
+		go.set_position(temp_pos)
 	end
 
 	-- Вращение детали колесиком мыши при перетаскивании если не зажат Ctrl

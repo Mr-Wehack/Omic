@@ -1,10 +1,11 @@
 -- src/palette.gui_script
 -- Плавающая панель компонентов: перетаскивание по всему окну (включая полный экран),
--- привязка к краям, фиксация, сворачивание, масштабирование и вытягивание деталей на стол.
+-- переключение режима Реал/ГОСТ и тёмной/светлой темы, привязка к краям,
+-- фиксация, сворачивание, масштабирование и вытягивание деталей на стол.
 
 local wire = require("src.wire")
 
-local BASE_WIDTH = 210.0
+local BASE_WIDTH = 238.0
 local HEADER_HEIGHT = 34.0
 local BODY_HEIGHT = 276.0
 local FULL_HEIGHT = HEADER_HEIGHT + BODY_HEIGHT
@@ -12,10 +13,31 @@ local MIN_SCALE = 0.65
 local MAX_SCALE = 1.50
 local EDGE_MARGIN = 16.0
 
-local COLOR_BTN_NORMAL = vmath.vector4(0.22, 0.27, 0.35, 1.0)
-local COLOR_BTN_ACTIVE = vmath.vector4(0.25, 0.65, 0.95, 1.0)
-local COLOR_HANDLE_NORMAL = vmath.vector4(0.25, 0.65, 0.95, 0.75)
-local COLOR_HANDLE_LOCKED = vmath.vector4(0.35, 0.38, 0.44, 0.45)
+-- Палитры цветов интерфейса для тёмной и светлой тем (кэшированы без аллокаций)
+local UI_THEMES = {
+	dark = {
+		header_bg     = vmath.vector4(0.13, 0.16, 0.21, 0.96),
+		body_bg       = vmath.vector4(0.09, 0.11, 0.15, 0.92),
+		card_bg       = vmath.vector4(0.16, 0.20, 0.27, 1.0),
+		text          = vmath.vector4(0.92, 0.95, 1.00, 1.0),
+		btn_normal    = vmath.vector4(0.22, 0.27, 0.35, 1.0),
+		btn_active    = vmath.vector4(0.25, 0.65, 0.95, 1.0),
+		btn_text      = vmath.vector4(0.95, 0.97, 1.00, 1.0),
+		handle_normal = vmath.vector4(0.25, 0.65, 0.95, 0.75),
+		handle_locked = vmath.vector4(0.35, 0.38, 0.44, 0.45)
+	},
+	light = {
+		header_bg     = vmath.vector4(0.76, 0.80, 0.86, 0.96),
+		body_bg       = vmath.vector4(0.88, 0.91, 0.95, 0.95),
+		card_bg       = vmath.vector4(0.96, 0.97, 0.99, 1.0),
+		text          = vmath.vector4(0.12, 0.16, 0.22, 1.0),
+		btn_normal    = vmath.vector4(0.66, 0.71, 0.79, 1.0),
+		btn_active    = vmath.vector4(0.15, 0.50, 0.85, 1.0),
+		btn_text      = vmath.vector4(0.10, 0.13, 0.18, 1.0),
+		handle_normal = vmath.vector4(0.15, 0.50, 0.85, 0.80),
+		handle_locked = vmath.vector4(0.55, 0.59, 0.65, 0.45)
+	}
+}
 
 -- Кэшированные векторы для минимизации сборки мусора
 local temp_pos = vmath.vector3(0, 0, 0)
@@ -83,10 +105,44 @@ local function sync_ui_bounds(self)
 	wire.set_ui_bounds(sx1, sy1, sx2, sy2)
 end
 
--- Обновление внешнего вида кнопок состояния (фиксация, сворачивание, сторона)
+-- Применение цветов текущей темы (dark / light) и режима (real / gost) ко всем элементам панели
+local function apply_theme_and_view_visual(self)
+	local palette = UI_THEMES[self.theme_mode] or UI_THEMES.dark
+	local is_gost = (self.view_mode == "gost")
+
+	gui.set_color(self.header_bg, palette.header_bg)
+	gui.set_color(self.header_title, palette.text)
+	gui.set_color(self.body_bg, palette.body_bg)
+
+	gui.set_color(self.btn_view, is_gost and palette.btn_active or palette.btn_normal)
+	gui.set_color(self.btn_theme, palette.btn_normal)
+	gui.set_color(self.btn_side, palette.btn_normal)
+	gui.set_color(self.btn_collapse, palette.btn_normal)
+	gui.set_color(self.btn_pin, self.is_pinned and palette.btn_active or palette.btn_normal)
+
+	gui.set_color(self.btn_view_text, palette.btn_text)
+	gui.set_color(self.btn_theme_text, palette.btn_text)
+	gui.set_color(self.btn_side_text, palette.btn_text)
+	gui.set_color(self.btn_pin_text, palette.btn_text)
+	gui.set_color(self.btn_collapse_text, palette.btn_text)
+
+	gui.set_text(self.btn_view_text, is_gost and "G" or "R")
+	gui.set_text(self.btn_theme_text, self.theme_mode == "dark" and "D" or "L")
+	gui.set_color(self.resize_handle, self.is_pinned and palette.handle_locked or palette.handle_normal)
+
+	-- Перекрашиваем карточки и переключаем иконки деталей под выбранный режим (real/gost) и тему
+	for i = 1, #self.items do
+		local item = self.items[i]
+		gui.set_color(item.node, palette.card_bg)
+		gui.set_color(item.label_node, palette.text)
+		item.anim = hash(string.format("%s_%s_%s", item.prefix, self.view_mode, self.theme_mode))
+		pcall(gui.play_flipbook, item.icon_node, item.anim)
+	end
+end
+
+-- Обновление внешнего вида кнопок состояния (режим, тема, фиксация, сворачивание, сторона)
 local function update_controls_visual(self)
-	gui.set_color(self.btn_pin, self.is_pinned and COLOR_BTN_ACTIVE or COLOR_BTN_NORMAL)
-	gui.set_color(self.resize_handle, self.is_pinned and COLOR_HANDLE_LOCKED or COLOR_HANDLE_NORMAL)
+	apply_theme_and_view_visual(self)
 	gui.set_text(self.btn_collapse_text, self.is_collapsed and "+" or "-")
 	gui.set_enabled(self.body_bg, not self.is_collapsed)
 
@@ -115,10 +171,16 @@ function init(self)
 
 	self.panel_root = gui.get_node("panel_root")
 	self.header_bg = gui.get_node("header_bg")
+	self.header_title = gui.get_node("header_title")
 	self.body_bg = gui.get_node("body_bg")
+	self.btn_view = gui.get_node("btn_view")
+	self.btn_view_text = gui.get_node("btn_view_text")
+	self.btn_theme = gui.get_node("btn_theme")
+	self.btn_theme_text = gui.get_node("btn_theme_text")
 	self.btn_side = gui.get_node("btn_side")
 	self.btn_side_text = gui.get_node("btn_side_text")
 	self.btn_pin = gui.get_node("btn_pin")
+	self.btn_pin_text = gui.get_node("btn_pin_text")
 	self.btn_collapse = gui.get_node("btn_collapse")
 	self.btn_collapse_text = gui.get_node("btn_collapse_text")
 	self.resize_handle = gui.get_node("resize_handle")
@@ -128,21 +190,32 @@ function init(self)
 	self.items = {
 		{
 			node = gui.get_node("item_resistor"),
+			icon_node = gui.get_node("icon_resistor"),
+			label_node = gui.get_node("label_resistor"),
 			comp_type = hash("resistor"),
+			prefix = "resistor",
 			anim = hash("resistor_real_dark")
 		},
 		{
 			node = gui.get_node("item_voltage"),
+			icon_node = gui.get_node("icon_voltage"),
+			label_node = gui.get_node("label_voltage"),
 			comp_type = hash("direct_voltage_source"),
+			prefix = "direct_voltage_source",
 			anim = hash("direct_voltage_source_real_dark")
 		},
 		{
 			node = gui.get_node("item_current"),
+			icon_node = gui.get_node("icon_current"),
+			label_node = gui.get_node("label_current"),
 			comp_type = hash("direct_current_source"),
+			prefix = "direct_current_source",
 			anim = hash("direct_current_source_real_dark")
 		}
 	}
 
+	self.theme_mode = wire.theme_mode or "dark"
+	self.view_mode = wire.view_mode or "real"
 	self.panel_scale = 1.0
 	self.is_pinned = false
 	self.is_collapsed = false
@@ -254,6 +327,22 @@ function on_input(self, action_id, action)
 
 	-- Обработка нажатия ЛКМ по элементам панели
 	if action_id == hash("click") and action.pressed then
+		-- Кнопка переключения режима отображения (Реал / ГОСТ)
+		if gui.pick_node(self.btn_view, raw_x, raw_y) then
+			self.view_mode = (self.view_mode == "real") and "gost" or "real"
+			update_controls_visual(self)
+			msg.post("/board", "set_view_mode", { view_mode = self.view_mode })
+			return true
+		end
+
+		-- Кнопка переключения тёмной и светлой тем
+		if gui.pick_node(self.btn_theme, raw_x, raw_y) then
+			self.theme_mode = (self.theme_mode == "dark") and "light" or "dark"
+			update_controls_visual(self)
+			msg.post("/board", "set_theme_mode", { theme_mode = self.theme_mode })
+			return true
+		end
+
 		-- Кнопка сворачивания/разворачивания
 		if gui.pick_node(self.btn_collapse, raw_x, raw_y) then
 			self.is_collapsed = not self.is_collapsed
@@ -311,7 +400,7 @@ function on_input(self, action_id, action)
 				local item = self.items[i]
 				if gui.pick_node(item.node, raw_x, raw_y) then
 					self.spawning_item = item
-					gui.play_flipbook(self.drag_ghost, item.anim)
+					pcall(gui.play_flipbook, self.drag_ghost, item.anim)
 					temp_pos.x = gui_x
 					temp_pos.y = gui_y
 					temp_pos.z = 0
@@ -327,10 +416,10 @@ function on_input(self, action_id, action)
 
 	-- Блокируем клики и прокрутку колесом сквозь панель на стол и детали позади нее
 	if action_id == hash("click")
-	or action_id == hash("right_click")
-	or action_id == hash("mouse_middle")
-	or action_id == hash("wheel_up")
-	or action_id == hash("wheel_down") then
+		or action_id == hash("right_click")
+		or action_id == hash("mouse_middle")
+		or action_id == hash("wheel_up")
+		or action_id == hash("wheel_down") then
 		return true
 	end
 

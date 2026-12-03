@@ -1,0 +1,55 @@
+name: "grid"
+tags: "tile"
+vertex_program: "/assets/grid/grid.vp"
+fragment_program: "/assets/grid/grid.fp"
+vertex_space: VERTEX_SPACE_LOCAL
+fragment_constants {
+  name: "u_screen"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 960.0
+    y: 640.0
+    z: 960.0
+    w: 640.0
+  }
+}
+fragment_constants {
+  name: "u_board"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: 1.0
+    w: 40.0
+  }
+}
+fragment_constants {
+  name: "u_bg_color"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.08
+    y: 0.10
+    z: 0.13
+    w: 1.0
+  }
+}
+fragment_constants {
+  name: "u_minor_color"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.22
+    y: 0.27
+    z: 0.35
+    w: 0.40
+  }
+}
+fragment_constants {
+  name: "u_major_color"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.30
+    y: 0.37
+    z: 0.48
+    w: 0.65
+  }
+}
